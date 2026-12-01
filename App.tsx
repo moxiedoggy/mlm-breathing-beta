@@ -94,37 +94,55 @@ const stayAwake = (on: boolean) => {
 // line at a time, so two voices can never overlap. A tap is what lets a phone play it.
 function useVoice() {
   const player = useRef<AudioPlayer | null>(null);
-  const stopTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const checkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const watch = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   useEffect(() => {
     const p = createAudioPlayer(SPRITE_SRC);
     player.current = p;
     return () => {
-      clearTimeout(stopTimer.current);
-      clearTimeout(checkTimer.current);
+      clearInterval(watch.current);
       p.remove();
       player.current = null;
     };
   }, []);
-  const say = (key: string) => {
+  // Plays one line. It watches where the audio actually is and stops only when the line
+  // has finished, so a slow phone never chops the end off. onDone runs when it finishes.
+  const say = (key: string, onDone?: () => void) => {
     const p = player.current;
     const clip = SPRITE[key];
-    if (!p || !clip) return;
+    clearInterval(watch.current);
+    if (!p || !clip) {
+      onDone?.();
+      return;
+    }
     const [start, len] = clip;
-    clearTimeout(stopTimer.current);
-    clearTimeout(checkTimer.current);
-    p.seekTo(start);
+    const from = Math.max(0, start - 0.12); // begin in the silence just before the line
+    const end = start + len + 0.15; // and run a touch past it, into the silence after
+    const began = Date.now();
+    let retried = false;
+    const finish = () => {
+      clearInterval(watch.current);
+      p.pause();
+      onDone?.();
+    };
+    p.seekTo(from);
     p.play();
-    // If the jump did not land (the file was still loading), jump again.
-    checkTimer.current = setTimeout(() => {
-      const at = p.currentTime - start;
-      if (at < -0.5 || at > len) p.seekTo(start);
-    }, 250);
-    stopTimer.current = setTimeout(() => p.pause(), len * 1000 + 250);
+    watch.current = setInterval(() => {
+      const at = p.currentTime;
+      const waited = (Date.now() - began) / 1000;
+      if (at < from - 0.5 || at > end + 0.5) {
+        // The jump has not landed yet (the file may still be loading). Try once more.
+        if (waited > 0.4 && !retried) {
+          retried = true;
+          p.seekTo(from);
+        }
+        if (waited > len + 5) finish();
+        return;
+      }
+      if (at >= end || waited > len + 5) finish();
+    }, 50);
   };
   const hush = () => {
-    clearTimeout(stopTimer.current);
-    clearTimeout(checkTimer.current);
+    clearInterval(watch.current);
     player.current?.pause();
   };
   return { say, hush };
@@ -536,7 +554,7 @@ function Session({
   onComplete: (exercise: string, seconds: number) => void;
 }) {
   const [duration, setDuration] = useState(exercise.startSeconds ?? 60);
-  const [status, setStatus] = useState<'ready' | 'running' | 'done'>('ready');
+  const [status, setStatus] = useState<'ready' | 'prep' | 'running' | 'done'>('ready');
   const [elapsed, setElapsed] = useState(0);
   const maxSeconds = exercise.maxSeconds ?? CUSTOM_MAX * 60;
   const [customOn, setCustomOn] = useState(false);
@@ -561,8 +579,12 @@ function Session({
   const hush = voice.hush;
   const saidMid = useRef(false);
   // The opening sequence: name, length, intro, "get comfortable", then three tones.
-  const schedule = useRef<{ at: number; clip: string }[]>([]);
-  const [tonesAt, setTonesAt] = useState(0);
+  // Each line waits for the one before it to finish, plus a calm pause.
+  const runId = useRef(0);
+  const prepTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [tonesStart, setTonesStart] = useState(0);
+  const [now, setNow] = useState(0);
+  useEffect(() => () => clearTimeout(prepTimer.current), []);
   useEffect(() => {
     AsyncStorage.getItem(INTRO_KEY)
       .then((v) => v === 'off' && setIntroOn(false))
@@ -606,7 +628,7 @@ function Session({
     const next = !musicOn;
     setMusicOn(next);
     AsyncStorage.setItem(MUSIC_KEY, next ? 'on' : 'off').catch(() => {});
-    if (status === 'running') {
+    if (status === 'running' || status === 'prep') {
       if (next) playMusic();
       else stopMusic();
     }
@@ -631,20 +653,19 @@ function Session({
     }
   }
   const step = exercise.steps[stepIndex];
-  const gettingReady = status === 'running' && elapsed < 0;
+  const gettingReady = status === 'prep';
+  const active = status === 'prep' || status === 'running';
   const tonesLen = SPRITE.tones[1];
   const toneCount =
-    gettingReady && elapsed >= tonesAt && elapsed < tonesAt + tonesLen
-      ? Math.ceil(tonesLen - (elapsed - tonesAt))
+    gettingReady && tonesStart > 0 && now - tonesStart < tonesLen * 1000
+      ? Math.max(1, Math.ceil(tonesLen - (now - tonesStart) / 1000))
       : 0;
-
-  // Play each part of the opening sequence when its moment arrives.
+  // Tick while getting ready, so the 3-2-1 on screen follows the tones.
   useEffect(() => {
-    if (status !== 'running') return;
-    while (schedule.current.length && elapsed >= schedule.current[0].at) {
-      say(schedule.current.shift()!.clip);
-    }
-  }, [status, elapsed]);
+    if (status !== 'prep') return;
+    const timer = setInterval(() => setNow(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, [status]);
 
   // The clock runs off real time, so it stays accurate even if the browser slows timers.
   useEffect(() => {
@@ -699,44 +720,58 @@ function Session({
     }
   }, [status]);
 
-  const start = () => {
-    // Opening sequence (voice on): "Focused breathwork." "Five minutes." his intro (if the
-    // Intro switch is on), "Get comfortable. We start after three tones." and the tones.
-    let lead = 0;
-    schedule.current = [];
-    rest(); // back to the small circle before the first breath in
-    if (voiceOn) {
-      const queue = [
-        `name-${exercise.id}`,
-        customOn ? 'len-custom' : `len-${duration}`,
-        introOn ? `intro-${exercise.id}` : '',
-        'ready',
-        'tones',
-      ].filter((k) => SPRITE[k]);
-      // A calm pause after each line, so short lines never run into each other.
-      const pauseAfter = (clip: string) =>
-        clip.startsWith('name-') ? 0.7 : clip.startsWith('len-') ? 1.2 : clip.startsWith('intro-') ? 1.0 : clip === 'ready' ? 0.9 : 0.6;
-      let t = 0;
-      const plan = queue.map((clip) => {
-        const at = t;
-        t += SPRITE[clip][1] + pauseAfter(clip);
-        return { at, clip };
-      });
-      lead = t;
-      schedule.current = plan.slice(1).map((x) => ({ at: x.at - lead, clip: x.clip }));
-      setTonesAt(plan[plan.length - 1].at - lead);
-      say(plan[0].clip); // played inside the tap, which is what unlocks sound on phones
-    }
-    if (musicOn) playMusic();
-    stayAwake(true);
-    startedAt.current = Date.now() + lead * 1000;
+  const beginBreathing = () => {
+    startedAt.current = Date.now();
     lastStep.current = -1;
     saidMid.current = false;
-    setElapsed(-lead);
+    setElapsed(0);
     setStatus('running');
   };
 
+  const start = () => {
+    // Opening sequence (voice on): "Focused breathwork." "Five minutes." his intro (if the
+    // Intro switch is on), "Get comfortable. We start after three tones." and the tones.
+    const run = ++runId.current;
+    clearTimeout(prepTimer.current);
+    setTonesStart(0);
+    setElapsed(0);
+    rest(); // back to the small circle before the first breath in
+    if (musicOn) playMusic();
+    stayAwake(true);
+    if (!voiceOn) {
+      beginBreathing();
+      return;
+    }
+    const queue = [
+      `name-${exercise.id}`,
+      customOn ? 'len-custom' : `len-${duration}`,
+      introOn ? `intro-${exercise.id}` : '',
+      'ready',
+      'tones',
+    ].filter((k) => SPRITE[k]);
+    // A calm pause after each line, so short lines never run into each other.
+    const pauseAfter = (clip: string) =>
+      clip.startsWith('name-') ? 0.7 : clip.startsWith('len-') ? 1.2 : clip.startsWith('intro-') ? 1.0 : clip === 'ready' ? 0.9 : 0.6;
+    const playFrom = (i: number) => {
+      if (run !== runId.current) return; // stopped, or started again
+      const clip = queue[i];
+      if (clip === 'tones') setTonesStart(Date.now());
+      voice.say(clip, () => {
+        if (run !== runId.current) return;
+        prepTimer.current = setTimeout(() => {
+          if (run !== runId.current) return;
+          if (i + 1 < queue.length) playFrom(i + 1);
+          else beginBreathing();
+        }, pauseAfter(clip) * 1000);
+      });
+    };
+    setStatus('prep');
+    playFrom(0); // the first line plays inside the tap, which is what unlocks sound on phones
+  };
+
   const stop = () => {
+    runId.current += 1;
+    clearTimeout(prepTimer.current);
     setStatus('ready');
     setElapsed(0);
     hush();
@@ -758,6 +793,8 @@ function Session({
             accessibilityLabel="Back"
             style={styles.back}
             onPress={() => {
+              runId.current += 1;
+              clearTimeout(prepTimer.current);
               hush();
               stopMusic();
               stayAwake(false);
@@ -839,7 +876,7 @@ function Session({
         <Text style={styles.pattern}>{exercise.pattern}</Text>
         {exercise.note && <Text style={styles.note}>{exercise.note}</Text>}
 
-        {status !== 'running' && (
+        {!active && (
           <View style={styles.chips}>
             {DURATIONS.filter((d) => d.seconds <= maxSeconds).map((d) => {
               const on = !customOn && d.seconds === duration;
@@ -871,7 +908,7 @@ function Session({
             )}
           </View>
         )}
-        {status !== 'running' && customOn && (
+        {!active && customOn && (
           <View style={styles.lengthRow}>
             <Pressable
               accessibilityRole="button"
@@ -897,11 +934,11 @@ function Session({
 
         <Pressable
           accessibilityRole="button"
-          style={[styles.button, { backgroundColor: status === 'running' ? '#2A3760' : exercise.color }]}
-          onPress={status === 'running' ? stop : start}
+          style={[styles.button, { backgroundColor: active ? '#2A3760' : exercise.color }]}
+          onPress={active ? stop : start}
         >
           <Text style={styles.buttonText}>
-            {status === 'running' ? 'Stop' : status === 'done' ? 'Repeat' : 'Start'}
+            {active ? 'Stop' : status === 'done' ? 'Repeat' : 'Start'}
           </Text>
         </Pressable>
 
@@ -912,7 +949,7 @@ function Session({
             <Switch
               accessibilityLabel="Brandon's voice"
               value={voiceOn}
-              disabled={status === 'running'}
+              disabled={active}
               onValueChange={setVoiceOn}
               trackColor={{ false: OFF, true: ON }}
               ios_backgroundColor={OFF}
@@ -926,7 +963,7 @@ function Session({
             <Switch
               accessibilityLabel="Intro"
               value={introOn}
-              disabled={status === 'running' || !voiceOn}
+              disabled={active || !voiceOn}
               onValueChange={toggleIntro}
               trackColor={{ false: OFF, true: ON }}
               ios_backgroundColor={OFF}
@@ -990,6 +1027,7 @@ function FocusReps({
   const [log, setLog] = useState<FocusEntry[]>([]);
   const [score, setScore] = useState<number | null>(null);
   const endsAt = useRef(0);
+  const runId = useRef(0);
   const voice = useVoice();
 
   useEffect(() => {
@@ -1006,6 +1044,7 @@ function FocusReps({
 
   // A soft chime opens the session, then it is silent until the closing chime.
   const begin = () => {
+    runId.current += 1;
     voice.say('chime');
     endsAt.current = Date.now() + minutes * 60 * 1000;
     setLeft(minutes * 60);
@@ -1015,8 +1054,15 @@ function FocusReps({
     stayAwake(true);
     setScore(null);
     if (introOn) {
-      voice.say('focusreps-intro'); // played inside the tap, which unlocks sound on phones
-      endsAt.current = Date.now() + (SPRITE['focusreps-intro'][1] + 0.8) * 1000;
+      const run = ++runId.current;
+      // Played inside the tap, which unlocks sound on phones. The session begins a moment
+      // after his last word, however long the audio really takes.
+      voice.say('focusreps-intro', () => {
+        setTimeout(() => {
+          if (run === runId.current) begin();
+        }, 900);
+      });
+      endsAt.current = Date.now() + (SPRITE['focusreps-intro'][1] + 0.9) * 1000;
       setLeft(SPRITE['focusreps-intro'][1]);
       setStatus('intro');
     } else {
@@ -1024,6 +1070,7 @@ function FocusReps({
     }
   };
   const stop = () => {
+    runId.current += 1;
     voice.hush();
     stayAwake(false);
     setStatus('ready');
@@ -1036,7 +1083,7 @@ function FocusReps({
       if (remaining > 0) {
         setLeft(remaining);
       } else if (status === 'intro') {
-        begin();
+        setLeft(0); // the intro's own ending starts the session
       } else {
         voice.say('chime-end');
         stayAwake(false);
@@ -1074,6 +1121,7 @@ function FocusReps({
             accessibilityLabel="Back"
             style={styles.back}
             onPress={() => {
+              runId.current += 1;
               voice.hush();
               stayAwake(false);
               onBack();

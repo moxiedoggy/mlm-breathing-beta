@@ -64,19 +64,29 @@ def speech_db(d):
     return 10 * math.log10(sum(sq) / len(sq)) if sq else -99
 
 def cut(d, start, end):
-    """Cut a line, then tighten to where the voice actually starts and stops."""
-    a = max(0, int((start - 0.15) * SR)); b = min(len(d), int((end + 0.35) * SR))
-    fl = int(SR * 0.01); thr = 10 ** (-42 / 20)
-    def loud(i): return math.sqrt(sum(x * x for x in d[i:i + fl]) / fl) > thr
-    while a < b - fl and not loud(a): a += fl
-    while b > a + fl and not loud(b - fl): b -= fl
-    a = max(0, a - int(0.06 * SR)); b = min(len(d), b + int(0.18 * SR))
+    """Cut one line with room to breathe.
+
+    The transcript times mark roughly where the words are. Soft sounds at the edges
+    ("F" in Focused, "s" in minutes) are quieter than the middle of a word, so we walk
+    outward from those times for as long as there is any sound above the room noise,
+    then keep a little silence on each side. Cutting tight here clips words.
+    """
+    fl = int(SR * 0.01)
+    quiet = 10 ** (-47 / 20)
+    def loud(i):
+        seg = d[max(0, i):i + fl]
+        return bool(seg) and math.sqrt(sum(x * x for x in seg) / len(seg)) > quiet
+    a = int(start * SR); b = int(end * SR)
+    lo = a - int(0.30 * SR); hi = b + int(0.50 * SR)
+    while a - fl >= max(0, lo) and loud(a - fl): a -= fl
+    while b + fl <= min(len(d), hi) and loud(b): b += fl
+    a = max(0, a - int(0.10 * SR)); b = min(len(d), b + int(0.22 * SR))
     return d[a:b]
 
-def fade(d, sec=0.03):
-    n = min(int(sec * SR), len(d) // 2)
-    for i in range(n):
-        d[i] *= i / n; d[-1 - i] *= i / n
+def fade(d, sec_in=0.03, sec_out=0.09):
+    n = min(int(sec_in * SR), len(d) // 2); m = min(int(sec_out * SR), len(d) // 2)
+    for i in range(n): d[i] *= i / n
+    for i in range(m): d[-1 - i] *= i / m
     return d
 
 def tones():
