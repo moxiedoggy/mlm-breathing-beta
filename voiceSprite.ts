@@ -32,6 +32,6 @@ export const SPRITE: Record<string, [number, number]> = {
   'name-recovered': [234.81, 1.63],
   'name-rested': [237.64, 1.64],
   'out': [240.48, 1.12],
-  'ready': [242.80, 2.88],
-  'tones': [246.88, 3.00],
+  'ready': [242.80, 1.84],
+  'tones': [245.84, 3.00],
 };

@@ -200,9 +200,6 @@ const EXERCISES: Exercise[] = [
     icon: 'bolt',
     color: '#FF8A3D',
     counts: [3, 1, 3, 0],
-    // Kept short on purpose: no fast breathing and no long holds for young athletes.
-    maxSeconds: 60,
-    startSeconds: 30,
     note: 'Sit tall. Stop if you feel dizzy.',
   }),
   make({ id: 'recovered', name: 'Recovered', tagline: 'Reset and recharge', icon: 'battery', color: '#9B8CFF', counts: [4, 2, 7, 2] }),
@@ -274,7 +271,6 @@ function Icon({ name, color, size = 22 }: { name: IconName; color: string; size?
 }
 
 const DURATIONS = [
-  { label: '30 sec', seconds: 30 },
   { label: '1 min', seconds: 60 },
   { label: '3 min', seconds: 180 },
   { label: '5 min', seconds: 300 },
@@ -729,8 +725,6 @@ function Session({
   };
 
   const start = () => {
-    // Opening sequence (voice on): "Focused breathwork." "Five minutes." his intro (if the
-    // Intro switch is on), "Get comfortable. We start after three tones." and the tones.
     const run = ++runId.current;
     clearTimeout(prepTimer.current);
     setTonesStart(0);
@@ -742,13 +736,13 @@ function Session({
       beginBreathing();
       return;
     }
-    const queue = [
-      `name-${exercise.id}`,
-      customOn ? 'len-custom' : `len-${duration}`,
-      introOn ? `intro-${exercise.id}` : '',
-      'ready',
-      'tones',
-    ].filter((k) => SPRITE[k]);
+    // With his intro on, the intro itself opens the session ("For focused breathwork...").
+    // With it off, or where there is no intro (Pick your own), the short name and length
+    // lines open it. Either way it ends with "We start after three tones" and the tones.
+    const intro = `intro-${exercise.id}`;
+    const opening =
+      introOn && SPRITE[intro] ? [intro] : [`name-${exercise.id}`, customOn ? 'len-custom' : `len-${duration}`];
+    const queue = [...opening, 'ready', 'tones'].filter((k) => SPRITE[k]);
     // A calm pause after each line, so short lines never run into each other.
     const pauseAfter = (clip: string) =>
       clip.startsWith('name-') ? 0.7 : clip.startsWith('len-') ? 1.2 : clip.startsWith('intro-') ? 1.0 : clip === 'ready' ? 0.9 : 0.6;
@@ -850,12 +844,12 @@ function Session({
             ]}
           />
           <View style={styles.center}>
-            {status === 'ready' && <Text style={styles.stepLabel}>Ready</Text>}
-            {gettingReady && toneCount === 0 && <Text style={styles.stepLabel}>Get ready</Text>}
+            {status === 'ready' && <Text style={styles.stepLabel}>READY</Text>}
+            {gettingReady && toneCount === 0 && <Text style={styles.stepLabel}>GET READY</Text>}
             {toneCount > 0 && <Text style={styles.count}>{toneCount}</Text>}
             {status === 'running' && !gettingReady && (
               <>
-                <Text style={styles.stepLabel}>{step.label}</Text>
+                <Text style={styles.stepLabel}>{step.label.toUpperCase()}</Text>
                 <Text style={styles.count}>{Math.ceil(stepLeft)}</Text>
               </>
             )}
@@ -938,7 +932,7 @@ function Session({
           onPress={active ? stop : start}
         >
           <Text style={styles.buttonText}>
-            {active ? 'Stop' : status === 'done' ? 'Repeat' : 'Start'}
+            {active ? 'STOP' : status === 'done' ? 'REPEAT' : 'START'}
           </Text>
         </Pressable>
 
@@ -1135,11 +1129,11 @@ function FocusReps({
 
         {status === 'ready' && (
           <>
-            <Text style={styles.focusHead}>Train your attention.</Text>
+            <Text style={styles.focusHead}>Counting numbers meditation</Text>
             <Text style={styles.focusSub}>Every return is a rep.</Text>
             <Text style={styles.focusHow}>
-              Close your eyes and count up from 1, seeing each number in your mind. When your mind wanders,
-              notice it and come back to your number.
+              Close your eyes and count up slowly from 1, seeing each number in your mind. When your mind
+              wanders, notice it and come back to the number you were on.
             </Text>
             {log.length > 0 && (
               <Text style={styles.focusStats}>
@@ -1164,7 +1158,7 @@ function FocusReps({
               })}
             </View>
             <Pressable accessibilityRole="button" style={[styles.button, { backgroundColor: FOCUS_COLOR }]} onPress={start}>
-              <Text style={styles.buttonText}>Start</Text>
+              <Text style={styles.buttonText}>START</Text>
             </Pressable>
             <View style={styles.toggles}>
               <View style={styles.toggleRow}>
@@ -1206,7 +1200,7 @@ function FocusReps({
             <Text style={styles.focusMantra}>Notice. Return. Repeat.</Text>
             <Text style={styles.focusSub}>Eyes closed. A chime will tell you when you're done.</Text>
             <Pressable accessibilityRole="button" style={[styles.button, { backgroundColor: '#2A3760' }]} onPress={stop}>
-              <Text style={styles.buttonText}>Stop</Text>
+              <Text style={styles.buttonText}>STOP</Text>
             </Pressable>
           </>
         )}
@@ -1254,7 +1248,7 @@ function FocusReps({
               style={[styles.button, { backgroundColor: FOCUS_COLOR }]}
               onPress={() => setStatus('ready')}
             >
-              <Text style={styles.buttonText}>Repeat</Text>
+              <Text style={styles.buttonText}>REPEAT</Text>
             </Pressable>
             <Pressable accessibilityRole="button" style={styles.textBtn} onPress={onBack}>
               <Text style={styles.textBtnText}>Done</Text>

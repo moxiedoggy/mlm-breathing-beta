@@ -23,7 +23,9 @@ CLIPS = {
     'out':   ('sectionA', 4.96, 5.64),
     'hold':  ('sectionA', 7.66, 8.12),
     'mid':   ('sectionA', 10.02, 11.74),
-    'ready': ('sectionA', 14.36, 16.90),
+    # Brandon's line is "Get comfortable. We start after three tones." He asked to drop the
+    # first sentence, so this starts after the pause between the two (2026-12-01).
+    'ready': ('sectionA', 15.38, 16.88),
     'name-focused':   ('sectionB', 2.18, 3.36),
     'name-calm':      ('sectionB', 5.28, 6.42),
     'name-energized': ('sectionB', 7.94, 9.28),
