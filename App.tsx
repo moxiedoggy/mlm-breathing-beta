@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import Svg, { Circle, Line, Path, Polygon, Polyline, Rect } from 'react-native-svg';
 import { createAudioPlayer, preload, type AudioPlayer } from 'expo-audio';
@@ -14,6 +14,26 @@ Promise.resolve(preload(SPRITE_SRC)).catch(() => {});
 const MUSIC_SRC = require('./assets/voice/music.m4a');
 const MUSIC_KEY = 'breathgym.music';
 const INTRO_KEY = 'breathgym.intro';
+
+// Inside Bettermode, the page that holds this tool tells it which member is logged in.
+// Only messages from the MLM+ community are accepted, and only an ID and first name are sent.
+const HOST_ORIGINS = ['https://app.brandonguyer.com'];
+type Member = { id: string; name: string };
+function useHostMember() {
+  const [member, setMember] = useState<Member | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || window.parent === window) return;
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data as { type?: string; id?: unknown; name?: unknown } | null;
+      if (!HOST_ORIGINS.includes(e.origin) || !d || d.type !== 'mlm-member' || typeof d.id !== 'string') return;
+      setMember({ id: d.id, name: typeof d.name === 'string' ? d.name : '' });
+    };
+    window.addEventListener('message', onMessage);
+    window.parent.postMessage({ type: 'mlm-breathwork-ready' }, '*'); // "I'm loaded, who is this?"
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+  return member;
+}
 
 // Keep the phone from locking mid-session (a locked phone stops the timer and the voice).
 const stayAwake = (on: boolean) => {
@@ -275,11 +295,13 @@ function Home({
   onCustom,
   onFocus,
   streak,
+  member,
 }: {
   onPick: (e: Exercise) => void;
   onCustom: () => void;
   onFocus: () => void;
   streak: number;
+  member: Member | null;
 }) {
   return (
     <ScrollView contentContainerStyle={styles.homeScroll}>
@@ -327,7 +349,9 @@ function Home({
           <Text style={styles.wideGo}>›</Text>
         </Pressable>
 
-        <Text style={styles.beta}>Beta · your streak saves on this device</Text>
+        <Text style={styles.beta}>
+          {member ? `Beta · signed in${member.name ? ` as ${member.name}` : ''} · ` : 'Beta · '}your streak saves on this device
+        </Text>
       </View>
     </ScrollView>
   );
@@ -1125,6 +1149,7 @@ export default function App() {
   const [exercise, setExercise] = useState<Exercise | null>(null);
   const [counts, setCounts] = useState<Counts>(DEFAULT_COUNTS);
   const [streak, setStreak] = useState(0);
+  const member = useHostMember();
   useEffect(() => {
     loadStreak().then((s) => setStreak(liveCount(s)));
     AsyncStorage.getItem(COUNTS_KEY)
@@ -1141,6 +1166,7 @@ export default function App() {
       {screen === 'home' && (
         <Home
           streak={streak}
+          member={member}
           onPick={(e) => {
             setExercise(e);
             setScreen('session');
