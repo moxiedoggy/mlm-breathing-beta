@@ -15,24 +15,69 @@ const MUSIC_SRC = require('./assets/voice/music.m4a');
 const MUSIC_KEY = 'breathgym.music';
 const INTRO_KEY = 'breathgym.intro';
 
-// Inside Bettermode, the page that holds this tool tells it which member is logged in.
-// Only messages from the MLM+ community are accepted, and only an ID and first name are sent.
+// Inside Bettermode, the page that holds this tool tells it which member is logged in and
+// hands over a signed pass (a "ticket") from the MLM database's login checker. Only
+// messages from the MLM+ community are accepted. The member's login itself never comes here.
 const HOST_ORIGINS = ['https://app.brandonguyer.com'];
-type Member = { id: string; name: string };
+const CLOUD_URL = 'https://xycxtnvggcckvmdxzlae.supabase.co/functions/v1/breathwork';
+type Member = { id: string; name: string; ticket: string };
 function useHostMember() {
   const [member, setMember] = useState<Member | null>(null);
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined' || window.parent === window) return;
     const onMessage = (e: MessageEvent) => {
-      const d = e.data as { type?: string; id?: unknown; name?: unknown } | null;
-      if (!HOST_ORIGINS.includes(e.origin) || !d || d.type !== 'mlm-member' || typeof d.id !== 'string') return;
-      setMember({ id: d.id, name: typeof d.name === 'string' ? d.name : '' });
+      const d = e.data as { type?: string; id?: unknown; name?: unknown; ticket?: unknown } | null;
+      if (!HOST_ORIGINS.includes(e.origin) || !d || d.type !== 'mlm-member') return;
+      if (typeof d.id !== 'string' || typeof d.ticket !== 'string') return;
+      setMember({ id: d.id, name: typeof d.name === 'string' ? d.name : '', ticket: d.ticket });
     };
     window.addEventListener('message', onMessage);
-    window.parent.postMessage({ type: 'mlm-breathwork-ready' }, '*'); // "I'm loaded, who is this?"
-    return () => window.removeEventListener('message', onMessage);
+    const ask = () => window.parent.postMessage({ type: 'mlm-breathwork-ready' }, '*'); // "I'm loaded, who is this?"
+    ask();
+    const again = setInterval(ask, 10 * 60 * 60 * 1000); // get a fresh pass before the 12-hour one runs out
+    return () => {
+      window.removeEventListener('message', onMessage);
+      clearInterval(again);
+    };
   }, []);
   return member;
+}
+
+// Sessions waiting to be saved to the member's account. They sit on the device until the
+// save goes through, so a dropped connection never loses one.
+type CloudSession = { client_id: string; exercise: string; seconds: number; score: number | null; local_day: string };
+type CloudState = { days?: string[]; focus?: { day: string; minutes: number; score: number | null }[] };
+const OUTBOX_KEY = 'breathgym.outbox';
+const newId = () => Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+async function readOutbox(): Promise<CloudSession[]> {
+  try {
+    const raw = await AsyncStorage.getItem(OUTBOX_KEY);
+    return raw ? (JSON.parse(raw) as CloudSession[]) : [];
+  } catch {
+    return [];
+  }
+}
+async function addToOutbox(session: CloudSession) {
+  const box = (await readOutbox()).filter((x) => x.client_id !== session.client_id);
+  await AsyncStorage.setItem(OUTBOX_KEY, JSON.stringify([...box, session].slice(-100))).catch(() => {});
+}
+// Sends anything waiting, and returns what the account has on record. Null means "try later".
+async function cloudSync(ticket: string): Promise<CloudState | null> {
+  try {
+    const box = await readOutbox();
+    const res = await fetch(CLOUD_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(box.length ? { action: 'sync', ticket, sessions: box.slice(0, 25) } : { action: 'state', ticket }),
+    });
+    if (!res.ok) return null;
+    const sent = new Set(box.slice(0, 25).map((x) => x.client_id));
+    const left = (await readOutbox()).filter((x) => !sent.has(x.client_id));
+    await AsyncStorage.setItem(OUTBOX_KEY, JSON.stringify(left)).catch(() => {});
+    return (await res.json()) as CloudState;
+  } catch {
+    return null;
+  }
 }
 
 // Keep the phone from locking mid-session (a locked phone stops the timer and the voice).
@@ -282,6 +327,19 @@ async function recordSession(): Promise<Streak> {
 const streakLine = (n: number) =>
   n <= 0 ? 'Start your streak today' : n === 1 ? '1 day in a row. Keep it going.' : `${n} days in a row. Keep it going.`;
 
+// Days in a row, worked out from the days the account has on record.
+function streakFromDays(days: string[]) {
+  const have = new Set(days);
+  const d = new Date();
+  if (!have.has(dayKey(d))) d.setDate(d.getDate() - 1);
+  let count = 0;
+  while (have.has(dayKey(d))) {
+    count += 1;
+    d.setDate(d.getDate() - 1);
+  }
+  return count;
+}
+
 function clock(totalSeconds: number) {
   const s = Math.max(0, Math.ceil(totalSeconds));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -350,7 +408,9 @@ function Home({
         </Pressable>
 
         <Text style={styles.beta}>
-          {member ? `Beta · signed in${member.name ? ` as ${member.name}` : ''} · ` : 'Beta · '}your streak saves on this device
+          {member
+            ? `Signed in${member.name ? ` as ${member.name}` : ''} · your progress saves to your MLM+ account`
+            : 'Beta · your streak saves on this device'}
         </Text>
       </View>
     </ScrollView>
@@ -473,7 +533,7 @@ function Session({
   exercise: Exercise;
   onBack: () => void;
   streak: number;
-  onComplete: () => void;
+  onComplete: (exercise: string, seconds: number) => void;
 }) {
   const [duration, setDuration] = useState(exercise.startSeconds ?? 60);
   const [status, setStatus] = useState<'ready' | 'running' | 'done'>('ready');
@@ -635,7 +695,7 @@ function Session({
       say(closeKey);
       stopMusic(6000); // let the music carry through the closing line
       stayAwake(false);
-      onComplete();
+      onComplete(exercise.id, duration);
     }
   }, [status]);
 
@@ -910,7 +970,16 @@ async function loadFocusLog(): Promise<FocusEntry[]> {
 const saveFocusLog = (log: FocusEntry[]) =>
   AsyncStorage.setItem(FOCUS_LOG_KEY, JSON.stringify(log.slice(-400))).catch(() => {});
 
-function FocusReps({ onBack, onComplete }: { onBack: () => void; onComplete: () => void }) {
+function FocusReps({
+  onBack,
+  onComplete,
+  onGrade,
+}: {
+  onBack: () => void;
+  onComplete: (exercise: string, seconds: number, clientId: string) => void;
+  onGrade: (clientId: string, seconds: number, score: number) => void;
+}) {
+  const sessionId = useRef('');
   const [minutes, setMinutes] = useState(3);
   const [introOn, setIntroOn] = useState(true);
   const [status, setStatus] = useState<'ready' | 'intro' | 'running' | 'grade' | 'done'>('ready');
@@ -971,7 +1040,8 @@ function FocusReps({ onBack, onComplete }: { onBack: () => void; onComplete: () 
         const next = [...log, { day: today(), minutes, score: null }];
         setLog(next);
         saveFocusLog(next);
-        onComplete();
+        sessionId.current = newId();
+        onComplete('focusreps', minutes * 60, sessionId.current);
         setStatus('grade');
       }
     }, 200);
@@ -983,6 +1053,7 @@ function FocusReps({ onBack, onComplete }: { onBack: () => void; onComplete: () 
       const next = [...log.slice(0, -1), { ...log[log.length - 1], score: value }];
       setLog(next);
       saveFocusLog(next);
+      onGrade(sessionId.current, minutes * 60, value);
     }
     setScore(value);
     setStatus('done');
@@ -1156,7 +1227,39 @@ export default function App() {
       .then((raw) => raw && setCounts({ ...DEFAULT_COUNTS, ...JSON.parse(raw) }))
       .catch(() => {});
   }, []);
-  const onComplete = () => recordSession().then((s) => setStreak(s.count));
+  const [focusVersion, setFocusVersion] = useState(0);
+
+  // Take in what the member's account has on record: their streak and Focus Reps history.
+  const applyCloud = async (state: CloudState | null) => {
+    if (!state) return;
+    if (state.days) {
+      const count = streakFromDays(state.days);
+      const local = liveCount(await loadStreak());
+      if (count > local && state.days.length) {
+        await AsyncStorage.setItem(STREAK_KEY, JSON.stringify({ count, lastDay: state.days[0] })).catch(() => {});
+      }
+      setStreak(Math.max(count, local));
+    }
+    if (state.focus && state.focus.length) {
+      await saveFocusLog([...state.focus].reverse());
+      setFocusVersion((v) => v + 1);
+    }
+  };
+  const ticket = member?.ticket;
+  useEffect(() => {
+    if (ticket) cloudSync(ticket).then(applyCloud);
+  }, [ticket]);
+  const saveToAccount = async (session: CloudSession) => {
+    await addToOutbox(session);
+    if (ticket) applyCloud(await cloudSync(ticket));
+  };
+
+  const onComplete = (exerciseId: string, seconds: number, clientId: string = newId()) => {
+    recordSession().then((s) => setStreak((n) => Math.max(n, s.count)));
+    saveToAccount({ client_id: clientId, exercise: exerciseId, seconds, score: null, local_day: today() });
+  };
+  const onGrade = (clientId: string, seconds: number, score: number) =>
+    saveToAccount({ client_id: clientId, exercise: 'focusreps', seconds, score, local_day: today() });
   const fromCustom = exercise?.id === 'custom';
   // Choosing screens are white; the breathing and focus screens stay dark and calm.
   const light = screen === 'home' || screen === 'custom';
@@ -1196,7 +1299,9 @@ export default function App() {
           onComplete={onComplete}
         />
       )}
-      {screen === 'focus' && <FocusReps onBack={() => setScreen('home')} onComplete={onComplete} />}
+      {screen === 'focus' && (
+        <FocusReps key={focusVersion} onBack={() => setScreen('home')} onComplete={onComplete} onGrade={onGrade} />
+      )}
       <StatusBar style={light ? 'dark' : 'light'} />
     </View>
   );
