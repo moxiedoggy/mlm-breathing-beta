@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import Svg, { Circle, Line, Path, Polygon, Rect } from 'react-native-svg';
+import Svg, { Circle, Line, Path, Polygon, Polyline, Rect } from 'react-native-svg';
 import { createAudioPlayer, preload, type AudioPlayer } from 'expo-audio';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { SPRITE, SPRITE_SRC } from './voiceSprite';
 
 // Fetch the voice file as soon as the app opens so it is ready by the first tap.
@@ -12,14 +13,64 @@ Promise.resolve(preload(SPRITE_SRC)).catch(() => {});
 // Soft background music. Its low level is set in the file itself (scripts/build_music.py).
 const MUSIC_SRC = require('./assets/voice/music.m4a');
 const MUSIC_KEY = 'breathgym.music';
+const INTRO_KEY = 'breathgym.intro';
+
+// Keep the phone from locking mid-session (a locked phone stops the timer and the voice).
+const stayAwake = (on: boolean) => {
+  try {
+    if (on) activateKeepAwakeAsync('breathwork').catch(() => {});
+    else Promise.resolve(deactivateKeepAwake('breathwork')).catch(() => {});
+  } catch {
+    // Not every browser supports this; the session still runs.
+  }
+};
+
+// Voice. Every line Brandon recorded lives in one audio file, and one player plays one
+// line at a time, so two voices can never overlap. A tap is what lets a phone play it.
+function useVoice() {
+  const player = useRef<AudioPlayer | null>(null);
+  const stopTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const checkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    const p = createAudioPlayer(SPRITE_SRC);
+    player.current = p;
+    return () => {
+      clearTimeout(stopTimer.current);
+      clearTimeout(checkTimer.current);
+      p.remove();
+      player.current = null;
+    };
+  }, []);
+  const say = (key: string) => {
+    const p = player.current;
+    const clip = SPRITE[key];
+    if (!p || !clip) return;
+    const [start, len] = clip;
+    clearTimeout(stopTimer.current);
+    clearTimeout(checkTimer.current);
+    p.seekTo(start);
+    p.play();
+    // If the jump did not land (the file was still loading), jump again.
+    checkTimer.current = setTimeout(() => {
+      const at = p.currentTime - start;
+      if (at < -0.5 || at > len) p.seekTo(start);
+    }, 250);
+    stopTimer.current = setTimeout(() => p.pause(), len * 1000 + 250);
+  };
+  const hush = () => {
+    clearTimeout(stopTimer.current);
+    clearTimeout(checkTimer.current);
+    player.current?.pause();
+  };
+  return { say, hush };
+}
 
 // ---------------------------------------------------------------------------
 // Exercises. Everything Brandon may want to change lives in this one list:
 // names, taglines, colors, and the breathing pattern (seconds per step).
-// Timings are placeholders until Brandon confirms his own patterns.
 // ---------------------------------------------------------------------------
 type Step = { label: string; seconds: number; move: 'grow' | 'shrink' | 'stay' };
-type IconName = 'target' | 'wave' | 'bolt' | 'battery' | 'moon' | 'sliders';
+type IconName = 'target' | 'wave' | 'bolt' | 'battery' | 'moon' | 'sliders' | 'repeat';
 // Seconds for each part of one breath: in, hold, out, hold. 0 means that part is skipped.
 type Counts = { in: number; hold1: number; out: number; hold2: number };
 type Exercise = {
@@ -84,7 +135,7 @@ function customExercise(c: Counts): Exercise {
   return {
     id: 'custom',
     name: 'Your breath',
-    tagline: 'Set your own breath count',
+    tagline: 'Set your breath count',
     icon: 'sliders',
     pattern: patternOf(c),
     color: CUSTOM_COLOR,
@@ -121,12 +172,18 @@ function Icon({ name, color, size = 22 }: { name: IconName; color: string; size?
         </>
       )}
       {name === 'moon' && <Path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" {...line} />}
+      {name === 'repeat' && (
+        <>
+          <Polyline points="23 4 23 10 17 10" {...line} />
+          <Path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" {...line} />
+        </>
+      )}
       {name === 'sliders' && (
         <>
           <Line x1={4} y1={7} x2={20} y2={7} {...line} />
           <Line x1={4} y1={17} x2={20} y2={17} {...line} />
-          <Circle cx={9} cy={7} r={2.5} {...line} fill={BG} />
-          <Circle cx={15} cy={17} r={2.5} {...line} fill={BG} />
+          <Circle cx={9} cy={7} r={2.5} {...line} fill={CARD} />
+          <Circle cx={15} cy={17} r={2.5} {...line} fill={CARD} />
         </>
       )}
     </Svg>
@@ -149,6 +206,11 @@ const BG = '#070F24';
 const CARD = '#101B3A';
 const TEXT = '#FFFFFF';
 const MUTED = '#8E9BB8';
+// The choosing screens are white, like the Champion Journal and Concentration Grids.
+const PAGE = '#FFFFFF';
+const INK = '#0B1E3F';
+const INK_MUTED = '#5B6B8C';
+const FOCUS_COLOR = '#F472B6';
 const SMALL = 0.6;
 const ON = '#34C759'; // switch on: green
 const OFF = '#E5484D'; // switch off: red
@@ -211,18 +273,19 @@ function clock(totalSeconds: number) {
 function Home({
   onPick,
   onCustom,
+  onFocus,
   streak,
 }: {
   onPick: (e: Exercise) => void;
   onCustom: () => void;
+  onFocus: () => void;
   streak: number;
 }) {
   return (
     <ScrollView contentContainerStyle={styles.homeScroll}>
       <View style={styles.column}>
-        <Text style={styles.brand}>MAJOR LEAGUE MINDSET+</Text>
         <Text style={styles.h1}>Breathwork</Text>
-        <Text style={styles.sub}>Train your breath. Own your state.</Text>
+        <Text style={styles.sub}>Control your breath. Control your mind.</Text>
         <View style={styles.streakPill}>
           <Text style={styles.streakNum}>{streak}</Text>
           <Text style={styles.streakText}>{streakLine(streak)}</Text>
@@ -244,14 +307,25 @@ function Home({
               <Text style={styles.cardTag}>{e.tagline}</Text>
             </Pressable>
           ))}
-          <Pressable accessibilityRole="button" style={styles.card} onPress={onCustom}>
-            <View style={[styles.iconChip, { backgroundColor: CUSTOM_COLOR + '26' }]}>
-              <Icon name="sliders" color={CUSTOM_COLOR} />
+          <Pressable accessibilityRole="button" style={styles.card} onPress={onFocus}>
+            <View style={[styles.iconChip, { backgroundColor: FOCUS_COLOR + '26' }]}>
+              <Icon name="repeat" color={FOCUS_COLOR} />
             </View>
-            <Text style={styles.cardName}>Pick your own</Text>
-            <Text style={styles.cardTag}>Set your own breath count</Text>
+            <Text style={styles.cardName}>Focus Reps</Text>
+            <Text style={styles.cardTag}>Train your attention</Text>
           </Pressable>
         </View>
+
+        <Pressable accessibilityRole="button" style={styles.wideCard} onPress={onCustom}>
+          <View style={[styles.iconChip, { backgroundColor: CUSTOM_COLOR + '26', marginBottom: 0 }]}>
+            <Icon name="sliders" color={CUSTOM_COLOR} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.cardName}>Pick your own</Text>
+            <Text style={styles.cardTag}>Set your breath count</Text>
+          </View>
+          <Text style={styles.wideGo}>›</Text>
+        </Pressable>
 
         <Text style={styles.beta}>Beta · your streak saves on this device</Text>
       </View>
@@ -294,11 +368,11 @@ function CustomSetup({
           <Pressable accessibilityRole="button" accessibilityLabel="Back" style={styles.back} onPress={onBack}>
             <Text style={styles.backText}>‹</Text>
           </Pressable>
-          <Text style={styles.topTitle}>Pick your own</Text>
+          <Text style={[styles.topTitle, styles.onPage]}>Pick your own</Text>
           <View style={{ width: 44 }} />
         </View>
 
-        <Text style={styles.setupHelp}>Set the seconds for each part of your breath.</Text>
+        <Text style={[styles.setupHelp, styles.onPageMuted]}>Set the seconds for each part of your breath.</Text>
 
         {COUNT_ROWS.map((row) => {
           const value = counts[row.key];
@@ -338,18 +412,18 @@ function CustomSetup({
         </View>
         <View style={styles.summary}>
           <View>
-            <Text style={styles.summaryLabel}>Your pattern</Text>
-            <Text style={styles.summaryValue}>
+            <Text style={[styles.summaryLabel, styles.onPageMuted]}>Your pattern</Text>
+            <Text style={[styles.summaryValue, styles.onPage]}>
               {counts.in}-{counts.hold1}-{counts.out}-{counts.hold2}
             </Text>
           </View>
           <View style={{ alignItems: 'flex-end' }}>
-            <Text style={styles.summaryLabel}>One breath</Text>
-            <Text style={styles.summaryValue}>{counts.in + counts.hold1 + counts.out + counts.hold2}s</Text>
+            <Text style={[styles.summaryLabel, styles.onPageMuted]}>One breath</Text>
+            <Text style={[styles.summaryValue, styles.onPage]}>{counts.in + counts.hold1 + counts.out + counts.hold2}s</Text>
           </View>
         </View>
 
-        <Text style={styles.note}>Keep it comfortable. Stop if you feel dizzy.</Text>
+        <Text style={[styles.note, styles.onPageMuted]}>Keep it comfortable. Stop if you feel dizzy.</Text>
 
         <Pressable
           accessibilityRole="button"
@@ -393,26 +467,28 @@ function Session({
   const lastStep = useRef(-1);
   const size = useRef(new Animated.Value(SMALL)).current;
 
-  // Voice. Every line lives in one audio file and one player plays one line at a time,
-  // so two voices can never overlap. The Start tap is what lets a phone play it.
+  // Brandon's voice, and whether his longer intro plays before the first breath.
   const [voiceOn, setVoiceOn] = useState(true);
-  const player = useRef<AudioPlayer | null>(null);
-  const stopTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const checkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [introOn, setIntroOn] = useState(true);
+  const voice = useVoice();
+  const say = (key: string) => {
+    if (voiceOn) voice.say(key);
+  };
+  const hush = voice.hush;
   const saidMid = useRef(false);
-  // The opening sequence: announcement, get-ready line, three tones, then the intro line.
+  // The opening sequence: name, length, intro, "get comfortable", then three tones.
   const schedule = useRef<{ at: number; clip: string }[]>([]);
   const [tonesAt, setTonesAt] = useState(0);
   useEffect(() => {
-    const p = createAudioPlayer(SPRITE_SRC);
-    player.current = p;
-    return () => {
-      clearTimeout(stopTimer.current);
-      clearTimeout(checkTimer.current);
-      p.remove();
-      player.current = null;
-    };
+    AsyncStorage.getItem(INTRO_KEY)
+      .then((v) => v === 'off' && setIntroOn(false))
+      .catch(() => {});
   }, []);
+  const toggleIntro = () => {
+    const next = !introOn;
+    setIntroOn(next);
+    AsyncStorage.setItem(INTRO_KEY, next ? 'on' : 'off').catch(() => {});
+  };
   // Background music: off unless the athlete turns it on. It has its own player so it
   // can run under the voice, and it starts from a tap like the voice does.
   const [musicOn, setMusicOn] = useState(false);
@@ -452,30 +528,7 @@ function Session({
     }
   };
 
-  const say = (key: string) => {
-    const p = player.current;
-    const clip = SPRITE[key];
-    if (!p || !clip || !voiceOn) return;
-    const [start, len] = clip;
-    clearTimeout(stopTimer.current);
-    clearTimeout(checkTimer.current);
-    p.seekTo(start);
-    p.play();
-    // If the jump did not land (the file was still loading), jump again.
-    checkTimer.current = setTimeout(() => {
-      const at = p.currentTime - start;
-      if (at < -0.5 || at > len) p.seekTo(start);
-    }, 250);
-    stopTimer.current = setTimeout(() => p.pause(), len * 1000 + 250);
-  };
-  const hush = () => {
-    clearTimeout(stopTimer.current);
-    clearTimeout(checkTimer.current);
-    player.current?.pause();
-  };
-  const announceKey = exercise.id === 'custom' ? 'ann-custom' : `ann-${exercise.id}-${duration}`;
-  const introKey = `${exercise.id}-intro`;
-  const closeKey = `${exercise.id}-close`;
+  const closeKey = `close-${exercise.id}`;
 
   const cycle = exercise.steps.reduce((sum, s) => sum + s.seconds, 0);
 
@@ -557,31 +610,38 @@ function Session({
       rest(1); // full-size circle so the finish text fits inside it
       say(closeKey);
       stopMusic(6000); // let the music carry through the closing line
+      stayAwake(false);
       onComplete();
     }
   }, [status]);
 
   const start = () => {
-    // Opening sequence (voice on): announcement, get-ready line, three tones, intro line.
+    // Opening sequence (voice on): "Focused breathwork." "Five minutes." his intro (if the
+    // Intro switch is on), "Get comfortable. We start after three tones." and the tones.
     let lead = 0;
     schedule.current = [];
     rest(); // back to the small circle before the first breath in
     if (voiceOn) {
-      // 10 minutes and custom lengths have no recorded announcement yet, so those start
-      // on the get-ready line.
-      const announce = SPRITE[announceKey];
-      const tSetup = announce ? announce[1] + 0.4 : 0;
-      const tTones = tSetup + SPRITE.setup[1] + 0.3;
-      const tIntro = tTones + tonesLen + 0.4;
-      const intro = SPRITE[introKey];
-      lead = tIntro + (intro ? intro[1] + 0.6 : 0);
-      schedule.current = [{ at: tTones - lead, clip: 'tones' }];
-      if (announce) schedule.current.unshift({ at: tSetup - lead, clip: 'setup' });
-      if (intro) schedule.current.push({ at: tIntro - lead, clip: introKey });
-      setTonesAt(tTones - lead);
-      say(announce ? announceKey : 'setup'); // played inside the tap, which is what unlocks sound on phones
+      const queue = [
+        `name-${exercise.id}`,
+        customOn ? 'len-custom' : `len-${duration}`,
+        introOn ? `intro-${exercise.id}` : '',
+        'ready',
+        'tones',
+      ].filter((k) => SPRITE[k]);
+      let t = 0;
+      const plan = queue.map((clip, i) => {
+        const at = t;
+        t += SPRITE[clip][1] + (i === 0 ? 0.2 : 0.45);
+        return { at, clip };
+      });
+      lead = t;
+      schedule.current = plan.slice(1).map((x) => ({ at: x.at - lead, clip: x.clip }));
+      setTonesAt(plan[plan.length - 1].at - lead);
+      say(plan[0].clip); // played inside the tap, which is what unlocks sound on phones
     }
     if (musicOn) playMusic();
+    stayAwake(true);
     startedAt.current = Date.now() + lead * 1000;
     lastStep.current = -1;
     saidMid.current = false;
@@ -594,6 +654,7 @@ function Session({
     setElapsed(0);
     hush();
     stopMusic();
+    stayAwake(false);
     rest();
   };
 
@@ -612,6 +673,7 @@ function Session({
             onPress={() => {
               hush();
               stopMusic();
+              stayAwake(false);
               onBack();
             }}
           >
@@ -771,6 +833,20 @@ function Session({
               {...({ activeThumbColor: TEXT } as object)}
             />
           </View>
+          <View style={[styles.toggleRow, !voiceOn && { opacity: 0.45 }]}>
+            <Text style={styles.toggleLabel}>Intro</Text>
+            <Text style={[styles.toggleState, { color: introOn ? ON : OFF }]}>{introOn ? 'On' : 'Off'}</Text>
+            <Switch
+              accessibilityLabel="Intro"
+              value={introOn}
+              disabled={status === 'running' || !voiceOn}
+              onValueChange={toggleIntro}
+              trackColor={{ false: OFF, true: ON }}
+              ios_backgroundColor={OFF}
+              thumbColor={TEXT}
+              {...({ activeThumbColor: TEXT } as object)}
+            />
+          </View>
           <View style={styles.toggleRow}>
             <Text style={styles.toggleLabel}>Background music</Text>
             <Text style={[styles.toggleState, { color: musicOn ? ON : OFF }]}>{musicOn ? 'On' : 'Off'}</Text>
@@ -790,8 +866,262 @@ function Session({
   );
 }
 
+// ---------------------------------------------------------------------------
+// Focus Reps: Brandon's counting-numbers exercise. Eyes closed, count in your head, and
+// every time your mind wanders, bring it back. No music and no voice once it starts.
+// ---------------------------------------------------------------------------
+type FocusEntry = { day: string; minutes: number; score: number | null };
+const FOCUS_LOG_KEY = 'breathgym.focus.log';
+const FOCUS_INTRO_KEY = 'breathgym.focus.intro';
+const FOCUS_LENGTHS = [1, 3, 5, 10];
+const GRADES = [1, 2, 3, 4, 5, 6, 8, 9, 10]; // Brandon's rule: no 7s
+async function loadFocusLog(): Promise<FocusEntry[]> {
+  try {
+    const raw = await AsyncStorage.getItem(FOCUS_LOG_KEY);
+    return raw ? (JSON.parse(raw) as FocusEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+const saveFocusLog = (log: FocusEntry[]) =>
+  AsyncStorage.setItem(FOCUS_LOG_KEY, JSON.stringify(log.slice(-400))).catch(() => {});
+
+function FocusReps({ onBack, onComplete }: { onBack: () => void; onComplete: () => void }) {
+  const [minutes, setMinutes] = useState(3);
+  const [introOn, setIntroOn] = useState(true);
+  const [status, setStatus] = useState<'ready' | 'intro' | 'running' | 'grade' | 'done'>('ready');
+  const [left, setLeft] = useState(0);
+  const [log, setLog] = useState<FocusEntry[]>([]);
+  const [score, setScore] = useState<number | null>(null);
+  const endsAt = useRef(0);
+  const voice = useVoice();
+
+  useEffect(() => {
+    loadFocusLog().then(setLog);
+    AsyncStorage.getItem(FOCUS_INTRO_KEY)
+      .then((v) => v === 'off' && setIntroOn(false))
+      .catch(() => {});
+  }, []);
+  const toggleIntro = () => {
+    const next = !introOn;
+    setIntroOn(next);
+    AsyncStorage.setItem(FOCUS_INTRO_KEY, next ? 'on' : 'off').catch(() => {});
+  };
+
+  // A soft chime opens the session, then it is silent until the closing chime.
+  const begin = () => {
+    voice.say('chime');
+    endsAt.current = Date.now() + minutes * 60 * 1000;
+    setLeft(minutes * 60);
+    setStatus('running');
+  };
+  const start = () => {
+    stayAwake(true);
+    setScore(null);
+    if (introOn) {
+      voice.say('focusreps-intro'); // played inside the tap, which unlocks sound on phones
+      endsAt.current = Date.now() + (SPRITE['focusreps-intro'][1] + 0.8) * 1000;
+      setLeft(SPRITE['focusreps-intro'][1]);
+      setStatus('intro');
+    } else {
+      begin();
+    }
+  };
+  const stop = () => {
+    voice.hush();
+    stayAwake(false);
+    setStatus('ready');
+  };
+
+  useEffect(() => {
+    if (status !== 'intro' && status !== 'running') return;
+    const timer = setInterval(() => {
+      const remaining = (endsAt.current - Date.now()) / 1000;
+      if (remaining > 0) {
+        setLeft(remaining);
+      } else if (status === 'intro') {
+        begin();
+      } else {
+        voice.say('chime-end');
+        stayAwake(false);
+        const next = [...log, { day: today(), minutes, score: null }];
+        setLog(next);
+        saveFocusLog(next);
+        onComplete();
+        setStatus('grade');
+      }
+    }, 200);
+    return () => clearInterval(timer);
+  }, [status, minutes, log]);
+
+  const grade = (value: number | null) => {
+    if (value !== null && log.length) {
+      const next = [...log.slice(0, -1), { ...log[log.length - 1], score: value }];
+      setLog(next);
+      saveFocusLog(next);
+    }
+    setScore(value);
+    setStatus('done');
+  };
+
+  const totalMinutes = log.reduce((sum, e) => sum + e.minutes, 0);
+  const lastScore = [...log].reverse().find((e) => e.score !== null)?.score ?? null;
+
+  return (
+    <ScrollView contentContainerStyle={styles.session}>
+      <View style={styles.column}>
+        <View style={styles.topBar}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            style={styles.back}
+            onPress={() => {
+              voice.hush();
+              stayAwake(false);
+              onBack();
+            }}
+          >
+            <Text style={styles.backText}>‹</Text>
+          </Pressable>
+          <Text style={styles.topTitle}>Focus Reps</Text>
+          <View style={{ width: 44 }} />
+        </View>
+
+        {status === 'ready' && (
+          <>
+            <Text style={styles.focusHead}>Train your attention.</Text>
+            <Text style={styles.focusSub}>Every return is a rep.</Text>
+            <Text style={styles.focusHow}>
+              Close your eyes and count up from 1, seeing each number in your mind. When your mind wanders,
+              notice it and come back to your number.
+            </Text>
+            {log.length > 0 && (
+              <Text style={styles.focusStats}>
+                Total focus time: {totalMinutes} min · Sessions: {log.length}
+                {lastScore !== null ? ` · Last grade: ${lastScore}` : ''}
+              </Text>
+            )}
+            <View style={styles.chips}>
+              {FOCUS_LENGTHS.map((m) => {
+                const on = m === minutes;
+                return (
+                  <Pressable
+                    key={m}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: on }}
+                    style={[styles.chip, on && { borderColor: FOCUS_COLOR, backgroundColor: CARD }]}
+                    onPress={() => setMinutes(m)}
+                  >
+                    <Text style={[styles.chipText, on && { color: TEXT }]}>{m} min</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Pressable accessibilityRole="button" style={[styles.button, { backgroundColor: FOCUS_COLOR }]} onPress={start}>
+              <Text style={styles.buttonText}>Start</Text>
+            </Pressable>
+            <View style={styles.toggles}>
+              <View style={styles.toggleRow}>
+                <Text style={styles.toggleLabel}>Brandon's intro</Text>
+                <Text style={[styles.toggleState, { color: introOn ? ON : OFF }]}>{introOn ? 'On' : 'Off'}</Text>
+                <Switch
+                  accessibilityLabel="Brandon's intro"
+                  value={introOn}
+                  onValueChange={toggleIntro}
+                  trackColor={{ false: OFF, true: ON }}
+                  ios_backgroundColor={OFF}
+                  thumbColor={TEXT}
+                  {...({ activeThumbColor: TEXT } as object)}
+                />
+              </View>
+            </View>
+            <Text style={styles.focusFoot}>No music. No distractions. Just you and your mind.</Text>
+          </>
+        )}
+
+        {status === 'intro' && (
+          <>
+            <Text style={styles.timeLabel}>Listen to Brandon</Text>
+            <Text style={styles.focusClock}>{clock(left)}</Text>
+            <Text style={styles.focusSub}>Your session starts on the chime.</Text>
+            <Pressable accessibilityRole="button" style={[styles.button, { backgroundColor: FOCUS_COLOR }]} onPress={begin}>
+              <Text style={styles.buttonText}>Skip intro</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" style={styles.textBtn} onPress={stop}>
+              <Text style={styles.textBtnText}>Stop</Text>
+            </Pressable>
+          </>
+        )}
+
+        {status === 'running' && (
+          <>
+            <Text style={styles.timeLabel}>Time left</Text>
+            <Text style={styles.focusClock}>{clock(left)}</Text>
+            <Text style={styles.focusMantra}>Notice. Return. Repeat.</Text>
+            <Text style={styles.focusSub}>Eyes closed. A chime will tell you when you're done.</Text>
+            <Pressable accessibilityRole="button" style={[styles.button, { backgroundColor: '#2A3760' }]} onPress={stop}>
+              <Text style={styles.buttonText}>Stop</Text>
+            </Pressable>
+          </>
+        )}
+
+        {status === 'grade' && (
+          <>
+            <Text style={styles.focusHead}>Grade your focus</Text>
+            <Text style={styles.focusHow}>
+              How well did you manage your attention and bring it back when it wandered?
+            </Text>
+            <View style={styles.grades}>
+              {GRADES.map((g) => (
+                <Pressable
+                  key={g}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Grade ${g}`}
+                  style={styles.gradeBtn}
+                  onPress={() => grade(g)}
+                >
+                  <Text style={styles.gradeText}>{g}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Text style={styles.focusFoot}>
+              {'1 to 3: I struggled to notice and return.\n4 to 6: I noticed and returned some of the time.\n8 to 9: I noticed and returned most of the time.\n10: I managed my attention really well.\nThere is no 7.'}
+            </Text>
+            <Pressable accessibilityRole="button" style={styles.textBtn} onPress={() => grade(null)}>
+              <Text style={styles.textBtnText}>Skip</Text>
+            </Pressable>
+          </>
+        )}
+
+        {status === 'done' && (
+          <>
+            <Text style={styles.focusHead}>Nice work</Text>
+            <Text style={styles.focusSub}>
+              {score !== null ? `You graded this session ${score}. ` : ''}
+              {`That was ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} of focus training.`}
+            </Text>
+            <Text style={styles.focusStats}>
+              Total focus time: {totalMinutes} min · Sessions: {log.length}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.button, { backgroundColor: FOCUS_COLOR }]}
+              onPress={() => setStatus('ready')}
+            >
+              <Text style={styles.buttonText}>Repeat</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" style={styles.textBtn} onPress={onBack}>
+              <Text style={styles.textBtnText}>Done</Text>
+            </Pressable>
+          </>
+        )}
+      </View>
+    </ScrollView>
+  );
+}
+
 export default function App() {
-  const [screen, setScreen] = useState<'home' | 'custom' | 'session'>('home');
+  const [screen, setScreen] = useState<'home' | 'custom' | 'session' | 'focus'>('home');
   const [exercise, setExercise] = useState<Exercise | null>(null);
   const [counts, setCounts] = useState<Counts>(DEFAULT_COUNTS);
   const [streak, setStreak] = useState(0);
@@ -803,9 +1133,11 @@ export default function App() {
   }, []);
   const onComplete = () => recordSession().then((s) => setStreak(s.count));
   const fromCustom = exercise?.id === 'custom';
+  // Choosing screens are white; the breathing and focus screens stay dark and calm.
+  const light = screen === 'home' || screen === 'custom';
 
   return (
-    <View style={styles.app}>
+    <View style={[styles.app, { backgroundColor: light ? PAGE : BG }]}>
       {screen === 'home' && (
         <Home
           streak={streak}
@@ -814,6 +1146,7 @@ export default function App() {
             setScreen('session');
           }}
           onCustom={() => setScreen('custom')}
+          onFocus={() => setScreen('focus')}
         />
       )}
       {screen === 'custom' && (
@@ -837,7 +1170,8 @@ export default function App() {
           onComplete={onComplete}
         />
       )}
-      <StatusBar style="light" />
+      {screen === 'focus' && <FocusReps onBack={() => setScreen('home')} onComplete={onComplete} />}
+      <StatusBar style={light ? 'dark' : 'light'} />
     </View>
   );
 }
@@ -847,9 +1181,10 @@ const styles = StyleSheet.create({
   column: { width: '100%', maxWidth: 420, alignSelf: 'center', alignItems: 'center' },
 
   homeScroll: { padding: 20, paddingTop: 32, paddingBottom: 40 },
-  brand: { color: MUTED, fontSize: 12, fontWeight: '700', letterSpacing: 2 },
-  h1: { color: TEXT, fontSize: 32, fontWeight: '800', marginTop: 8 },
-  sub: { color: MUTED, fontSize: 15, marginTop: 6 },
+  h1: { color: INK, fontSize: 32, fontWeight: '800' },
+  sub: { color: INK_MUTED, fontSize: 15, marginTop: 6, textAlign: 'center' },
+  onPage: { color: INK },
+  onPageMuted: { color: INK_MUTED },
 
   streakPill: {
     flexDirection: 'row',
@@ -877,7 +1212,7 @@ const styles = StyleSheet.create({
   streakText: { color: TEXT, fontSize: 14, fontWeight: '600' },
 
   question: {
-    color: TEXT,
+    color: INK,
     fontSize: 18,
     fontWeight: '700',
     alignSelf: 'flex-start',
@@ -903,7 +1238,46 @@ const styles = StyleSheet.create({
   },
   cardName: { color: TEXT, fontSize: 18, fontWeight: '800' },
   cardTag: { color: MUTED, fontSize: 13, marginTop: 4 },
-  beta: { color: MUTED, fontSize: 12, marginTop: 24, opacity: 0.7, textAlign: 'center' },
+  wideCard: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: CARD,
+    borderRadius: 18,
+    padding: 16,
+    marginTop: 12,
+  },
+  wideGo: { color: MUTED, fontSize: 30, fontWeight: '300' },
+  beta: { color: INK_MUTED, fontSize: 12, marginTop: 24, textAlign: 'center' },
+
+  focusHead: { color: TEXT, fontSize: 26, fontWeight: '800', marginTop: 36, textAlign: 'center' },
+  focusSub: { color: MUTED, fontSize: 15, marginTop: 8, textAlign: 'center' },
+  focusHow: { color: TEXT, fontSize: 15, lineHeight: 22, marginTop: 18, textAlign: 'center', opacity: 0.9 },
+  focusStats: { color: MUTED, fontSize: 13, marginTop: 18, textAlign: 'center' },
+  focusFoot: { color: MUTED, fontSize: 13, lineHeight: 20, marginTop: 22, textAlign: 'center' },
+  focusClock: {
+    color: TEXT,
+    fontSize: 64,
+    fontWeight: '800',
+    marginTop: 8,
+    fontVariant: ['tabular-nums'],
+  },
+  focusMantra: { color: TEXT, fontSize: 20, fontWeight: '700', marginTop: 28, letterSpacing: 0.5 },
+  grades: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 22, maxWidth: 300 },
+  gradeBtn: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: CARD,
+    borderWidth: 1.5,
+    borderColor: '#24325C',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gradeText: { color: TEXT, fontSize: 20, fontWeight: '800' },
+  textBtn: { marginTop: 14, paddingVertical: 10, paddingHorizontal: 20 },
+  textBtnText: { color: MUTED, fontSize: 15, fontWeight: '700' },
 
   setupHelp: { color: MUTED, fontSize: 15, marginTop: 28, marginBottom: 12, textAlign: 'center' },
   countRow: {
