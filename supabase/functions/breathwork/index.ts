@@ -18,7 +18,7 @@ const ORIGINS = ['https://app.brandonguyer.com', 'https://moxiedoggy.github.io']
 const TICKET_HOURS = 12;
 const EXERCISES = ['focused', 'calm', 'energized', 'recovered', 'rested', 'custom', 'focusreps'];
 
-const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 const db = createClient(Deno.env.get('SUPABASE_URL')!, SERVICE_KEY, { auth: { persistSession: false } });
 
 const enc = new TextEncoder();
@@ -108,6 +108,12 @@ Deno.serve(async (req) => {
 
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== 'object') return reply(400, { error: 'bad request' });
+
+  // A harmless self-check: says whether the function can reach the table. Shows no data.
+  if (body.action === 'health') {
+    const { error } = await db.from('breathwork_sessions').select('id', { count: 'exact', head: true });
+    return reply(200, { ok: !error && SERVICE_KEY.length > 0, hasKey: SERVICE_KEY.length > 0, table: !error });
+  }
 
   if (body.action === 'ticket') {
     const memberId = await memberFromBettermode(body.token);
