@@ -713,10 +713,13 @@ function Session({
         'ready',
         'tones',
       ].filter((k) => SPRITE[k]);
+      // A calm pause after each line, so short lines never run into each other.
+      const pauseAfter = (clip: string) =>
+        clip.startsWith('name-') ? 0.7 : clip.startsWith('len-') ? 1.2 : clip.startsWith('intro-') ? 1.0 : clip === 'ready' ? 0.9 : 0.6;
       let t = 0;
-      const plan = queue.map((clip, i) => {
+      const plan = queue.map((clip) => {
         const at = t;
-        t += SPRITE[clip][1] + (i === 0 ? 0.2 : 0.45);
+        t += SPRITE[clip][1] + pauseAfter(clip);
         return { at, clip };
       });
       lead = t;
