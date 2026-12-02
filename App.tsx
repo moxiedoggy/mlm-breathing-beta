@@ -481,11 +481,7 @@ function Home({
           <Text style={styles.wideGo}>›</Text>
         </Pressable>
 
-        <Text style={styles.beta}>
-          {member
-            ? `Signed in${member.name ? ` as ${member.name}` : ''} · your progress saves to your MLM+ account`
-            : 'Beta · your streak saves on this device'}
-        </Text>
+        {!member && <Text style={styles.beta}>Beta · your streak saves on this device</Text>}
       </View>
     </ScrollView>
   );
