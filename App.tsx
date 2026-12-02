@@ -1218,7 +1218,7 @@ function FocusReps({
 
         {status === 'ready' && (
           <>
-            <Text style={styles.focusHead}>Counting numbers meditation</Text>
+            <Text style={styles.focusHead}>Counting Numbers Meditation</Text>
             <Text style={styles.focusHow}>
               <Text style={{ fontWeight: '800' }}>The Drill: </Text>
               Close your eyes and count up slowly from 1, visualizing each number. When your mind wanders,
