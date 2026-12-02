@@ -481,7 +481,6 @@ function Home({
           <Text style={styles.wideGo}>›</Text>
         </Pressable>
 
-        {!member && <Text style={styles.beta}>Beta · your streak saves on this device</Text>}
       </View>
     </ScrollView>
   );
