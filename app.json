@@ -26,7 +26,8 @@
       "baseUrl": "/mlm-breathing-beta"
     },
     "plugins": [
-      "expo-audio"
+      "expo-audio",
+      "expo-font"
     ]
   }
 }

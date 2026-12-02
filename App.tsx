@@ -5,6 +5,8 @@ import Svg, { Circle, Line, Path, Polygon, Polyline, Rect } from 'react-native-s
 import { createAudioPlayer, preload, type AudioPlayer } from 'expo-audio';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { useFonts } from 'expo-font';
+import { Montserrat_700Bold, Montserrat_800ExtraBold } from '@expo-google-fonts/montserrat';
 import { SPRITE, SPRITE_SRC } from './voiceSprite';
 
 // Fetch the voice file as soon as the app opens so it is ready by the first tap.
@@ -1424,58 +1426,6 @@ function StreakCalendar({ days, streak, onBack }: { days: string[]; streak: numb
   );
 }
 
-// Font samples for Brandon to choose from. Open the plain link with ?fonts=1 on the end.
-const FONT_SAMPLES: { tag: string; name: string; family: string; weight: '400' | '600' | '700'; size: number; spacing: number }[] = [
-  { tag: 'A', name: 'Current', family: 'System', weight: '700', size: 16, spacing: 0.5 },
-  { tag: 'B', name: 'Bebas Neue', family: 'Bebas Neue', weight: '400', size: 22, spacing: 1.5 },
-  { tag: 'C', name: 'Oswald', family: 'Oswald', weight: '600', size: 18, spacing: 1 },
-  { tag: 'D', name: 'Montserrat', family: 'Montserrat', weight: '700', size: 15, spacing: 1 },
-  { tag: 'E', name: 'Quicksand', family: 'Quicksand', weight: '700', size: 16, spacing: 1 },
-];
-const wantsFonts = () => Platform.OS === 'web' && typeof window !== 'undefined' && /[?&]fonts=1/.test(window.location.search);
-function FontSamples() {
-  useEffect(() => {
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = 'https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Montserrat:wght@700;800&family=Oswald:wght@600;700&family=Quicksand:wght@700&display=swap';
-    document.head.appendChild(link);
-  }, []);
-  return (
-    <ScrollView contentContainerStyle={styles.session}>
-      <View style={styles.column}>
-        <Text style={styles.focusHead}>Font samples</Text>
-        <Text style={styles.focusSub}>Pick a letter: A, B, C, D or E.</Text>
-        {FONT_SAMPLES.map((f) => {
-          const font = f.family === 'System' ? {} : { fontFamily: f.family };
-          const label = [styles.stepLabel, font, { fontSize: f.size, fontWeight: f.weight, letterSpacing: f.spacing }];
-          return (
-            <View key={f.tag} style={styles.sampleBlock}>
-              <Text style={styles.sampleName}>{f.tag} · {f.name}</Text>
-              <View style={styles.sampleRow}>
-                <View style={[styles.sampleCircle, { backgroundColor: '#4DA3FF' }]}>
-                  <Text style={label}>BREATHE IN</Text>
-                  <Text style={[styles.count, font]}>4</Text>
-                </View>
-                <View style={[styles.sampleCircle, { backgroundColor: '#4DA3FF' }]}>
-                  <Text style={label}>BREATHE OUT</Text>
-                  <Text style={[styles.count, font]}>6</Text>
-                </View>
-              </View>
-              <View style={styles.sampleRow}>
-                <Text style={label}>READY</Text>
-                <Text style={label}>HOLD</Text>
-                <View style={styles.sampleBtn}>
-                  <Text style={[styles.buttonText, font, { fontWeight: f.weight, letterSpacing: f.spacing }]}>START</Text>
-                </View>
-              </View>
-            </View>
-          );
-        })}
-      </View>
-    </ScrollView>
-  );
-}
-
 export default function App() {
   const [screen, setScreen] = useState<'home' | 'custom' | 'session' | 'focus' | 'calendar'>('home');
   const [days, setDays] = useState<string[]>([]);
@@ -1483,6 +1433,9 @@ export default function App() {
   const [counts, setCounts] = useState<Counts>(DEFAULT_COUNTS);
   const [streak, setStreak] = useState(0);
   const member = useHostMember();
+  // Brandon's display font for the breathing words and buttons. The app shows right away
+  // and the lettering switches over as soon as the font arrives.
+  useFonts({ Montserrat_700Bold, Montserrat_800ExtraBold });
   useEffect(() => {
     loadStreak().then((s) => setStreak(liveCount(s)));
     loadDays().then(setDays);
@@ -1528,14 +1481,6 @@ export default function App() {
   const fromCustom = exercise?.id === 'custom';
   // Choosing screens are white; the breathing and focus screens stay dark and calm.
   const light = screen === 'home' || screen === 'custom' || screen === 'calendar';
-  if (wantsFonts()) {
-    return (
-      <View style={[styles.app, { backgroundColor: BG }]}>
-        <FontSamples />
-      </View>
-    );
-  }
-
   return (
     <View style={[styles.app, { backgroundColor: light ? PAGE : BG }]}>
       {screen === 'home' && (
@@ -1640,11 +1585,6 @@ const styles = StyleSheet.create({
   calDayText: { color: INK, fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'] },
   calNote: { color: INK_MUTED, fontSize: 13, lineHeight: 19, marginTop: 14, textAlign: 'center' },
 
-  sampleBlock: { width: '100%', alignItems: 'center', marginTop: 28, paddingTop: 20, borderTopWidth: 1, borderTopColor: '#22305A' },
-  sampleName: { color: MUTED, fontSize: 14, fontWeight: '700' },
-  sampleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 18, marginTop: 14 },
-  sampleCircle: { width: 152, height: 152, borderRadius: 76, alignItems: 'center', justifyContent: 'center' },
-  sampleBtn: { backgroundColor: '#4DA3FF', borderRadius: 999, paddingVertical: 12, paddingHorizontal: 28 },
 
   question: {
     color: INK,
@@ -1782,8 +1722,8 @@ const styles = StyleSheet.create({
   },
   circle: { position: 'absolute', width: 224, height: 224, borderRadius: 112, opacity: 0.92 },
   center: { alignItems: 'center', maxWidth: 190 },
-  stepLabel: { color: TEXT, fontSize: 16, fontWeight: '700', letterSpacing: 0.5, textAlign: 'center' },
-  count: { color: TEXT, fontSize: 40, fontWeight: '800', marginTop: 2 },
+  stepLabel: { color: TEXT, fontFamily: 'Montserrat_700Bold', fontSize: 15, letterSpacing: 1, textAlign: 'center' },
+  count: { color: TEXT, fontFamily: 'Montserrat_800ExtraBold', fontSize: 40, marginTop: 2 },
   doneSub: { color: TEXT, fontSize: 15, marginTop: 4, opacity: 0.9 },
   doneStreak: { color: TEXT, fontSize: 13, fontWeight: '700', marginTop: 6, textAlign: 'center' },
 
@@ -1815,7 +1755,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 64,
     borderRadius: 999,
   },
-  buttonText: { color: TEXT, fontSize: 18, fontWeight: '800' },
+  buttonText: { color: TEXT, fontFamily: 'Montserrat_700Bold', fontSize: 17, letterSpacing: 1 },
   toggles: { width: '100%', maxWidth: 320, marginTop: 18, gap: 10 },
   toggleRow: {
     flexDirection: 'row',
