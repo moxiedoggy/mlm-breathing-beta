@@ -290,7 +290,7 @@ const PAGE = '#FFFFFF';
 const INK = '#0B1E3F';
 const INK_MUTED = '#5B6B8C';
 const FOCUS_COLOR = '#F472B6';
-const SMALL = 0.6;
+const SMALL = 0.68;
 const ON = '#34C759'; // switch on: green
 const OFF = '#E5484D'; // switch off: red
 
@@ -324,6 +324,33 @@ async function loadStreak(): Promise<Streak | null> {
   } catch {
     return null;
   }
+}
+// Every day with a finished session, for the calendar.
+const DAYS_KEY = 'breathgym.days';
+async function loadDays(): Promise<string[]> {
+  let days: string[] = [];
+  try {
+    const raw = await AsyncStorage.getItem(DAYS_KEY);
+    if (raw) days = JSON.parse(raw) as string[];
+  } catch {
+    // fall through to the streak below
+  }
+  // Streaks earned before the calendar existed still show up on it.
+  const s = await loadStreak();
+  if (s && s.count > 0) {
+    const [y, m, d] = s.lastDay.split('-').map(Number);
+    const day = new Date(y, m - 1, d);
+    for (let i = 0; i < Math.min(s.count, 400); i += 1) {
+      days.push(dayKey(day));
+      day.setDate(day.getDate() - 1);
+    }
+  }
+  return [...new Set(days)];
+}
+async function addDays(more: string[]): Promise<string[]> {
+  const all = [...new Set([...(await loadDays()), ...more])].sort().slice(-800);
+  await AsyncStorage.setItem(DAYS_KEY, JSON.stringify(all)).catch(() => {});
+  return all;
 }
 async function recordSession(): Promise<Streak> {
   const prev = await loadStreak();
@@ -366,12 +393,14 @@ function Home({
   onPick,
   onCustom,
   onFocus,
+  onStreak,
   streak,
   member,
 }: {
   onPick: (e: Exercise) => void;
   onCustom: () => void;
   onFocus: () => void;
+  onStreak: () => void;
   streak: number;
   member: Member | null;
 }) {
@@ -380,10 +409,16 @@ function Home({
       <View style={styles.column}>
         <Text style={styles.h1}>Breathwork</Text>
         <Text style={styles.sub}>Control your breath. Control your mind.</Text>
-        <View style={styles.streakPill}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${streakLine(streak)} Open calendar`}
+          style={styles.streakPill}
+          onPress={onStreak}
+        >
           <Text style={styles.streakNum}>{streak}</Text>
           <Text style={styles.streakText}>{streakLine(streak)}</Text>
-        </View>
+          <Text style={styles.streakGo}>›</Text>
+        </Pressable>
 
         <Text style={styles.question}>How do you want to feel?</Text>
         <View style={styles.grid}>
@@ -1015,6 +1050,13 @@ function FocusReps({
 }) {
   const sessionId = useRef('');
   const [minutes, setMinutes] = useState(3);
+  const [customOn, setCustomOn] = useState(false);
+  const [customMin, setCustomMin] = useState(CUSTOM_START);
+  const pickCustom = (m: number) => {
+    setCustomOn(true);
+    setCustomMin(m);
+    setMinutes(m);
+  };
   const [introOn, setIntroOn] = useState(true);
   const [status, setStatus] = useState<'ready' | 'intro' | 'running' | 'grade' | 'done'>('ready');
   const [left, setLeft] = useState(0);
@@ -1130,10 +1172,10 @@ function FocusReps({
         {status === 'ready' && (
           <>
             <Text style={styles.focusHead}>Counting numbers meditation</Text>
-            <Text style={styles.focusSub}>Every return is a rep.</Text>
             <Text style={styles.focusHow}>
-              Close your eyes and count up slowly from 1, seeing each number in your mind. When your mind
-              wanders, notice it and come back to the number you were on.
+              <Text style={{ fontWeight: '800' }}>The Drill: </Text>
+              Close your eyes and count up slowly from 1, visualizing each number. When your mind wanders,
+              notice it and return to your number. Every return is a mental rep.
             </Text>
             {log.length > 0 && (
               <Text style={styles.focusStats}>
@@ -1143,20 +1185,54 @@ function FocusReps({
             )}
             <View style={styles.chips}>
               {FOCUS_LENGTHS.map((m) => {
-                const on = m === minutes;
+                const on = !customOn && m === minutes;
                 return (
                   <Pressable
                     key={m}
                     accessibilityRole="button"
                     accessibilityState={{ selected: on }}
                     style={[styles.chip, on && { borderColor: FOCUS_COLOR, backgroundColor: CARD }]}
-                    onPress={() => setMinutes(m)}
+                    onPress={() => {
+                      setCustomOn(false);
+                      setMinutes(m);
+                    }}
                   >
                     <Text style={[styles.chipText, on && { color: TEXT }]}>{m} min</Text>
                   </Pressable>
                 );
               })}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: customOn }}
+                style={[styles.chip, customOn && { borderColor: FOCUS_COLOR, backgroundColor: CARD }]}
+                onPress={() => pickCustom(customMin)}
+              >
+                <Text style={[styles.chipText, customOn && { color: TEXT }]}>Custom</Text>
+              </Pressable>
             </View>
+            {customOn && (
+              <View style={styles.lengthRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Fewer minutes"
+                  disabled={customMin <= CUSTOM_MIN}
+                  style={[styles.stepBtn, customMin <= CUSTOM_MIN && styles.stepBtnOff]}
+                  onPress={() => pickCustom(customMin - 1)}
+                >
+                  <Text style={styles.stepBtnText}>−</Text>
+                </Pressable>
+                <Text style={styles.lengthValue}>{customMin} min</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="More minutes"
+                  disabled={customMin >= CUSTOM_MAX}
+                  style={[styles.stepBtn, customMin >= CUSTOM_MAX && styles.stepBtnOff]}
+                  onPress={() => pickCustom(customMin + 1)}
+                >
+                  <Text style={styles.stepBtnText}>+</Text>
+                </Pressable>
+              </View>
+            )}
             <Pressable accessibilityRole="button" style={[styles.button, { backgroundColor: FOCUS_COLOR }]} onPress={start}>
               <Text style={styles.buttonText}>START</Text>
             </Pressable>
@@ -1260,14 +1336,156 @@ function FocusReps({
   );
 }
 
+// ---------------------------------------------------------------------------
+// Calendar: tap the streak to see which days you practiced.
+// ---------------------------------------------------------------------------
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+function StreakCalendar({ days, streak, onBack }: { days: string[]; streak: number; onBack: () => void }) {
+  const now = new Date();
+  const [view, setView] = useState({ y: now.getFullYear(), m: now.getMonth() });
+  const have = new Set(days);
+  const first = new Date(view.y, view.m, 1).getDay();
+  const count = new Date(view.y, view.m + 1, 0).getDate();
+  const cells: (number | null)[] = [...Array(first).fill(null), ...Array.from({ length: count }, (_, i) => i + 1)];
+  while (cells.length % 7) cells.push(null);
+  const key = (d: number) => `${view.y}-${String(view.m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const inMonth = cells.filter((d) => d !== null && have.has(key(d))).length;
+  const atNow = view.y === now.getFullYear() && view.m === now.getMonth();
+  const move = (by: number) => {
+    const d = new Date(view.y, view.m + by, 1);
+    setView({ y: d.getFullYear(), m: d.getMonth() });
+  };
+  return (
+    <ScrollView contentContainerStyle={styles.homeScroll}>
+      <View style={styles.column}>
+        <View style={styles.topBar}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Back" style={[styles.back, styles.calBack]} onPress={onBack}>
+            <Text style={[styles.backText, styles.onPage]}>‹</Text>
+          </Pressable>
+          <Text style={[styles.topTitle, styles.onPage]}>Your streak</Text>
+          <View style={{ width: 44 }} />
+        </View>
+
+        <Text style={styles.calBig}>{streak}</Text>
+        <Text style={styles.calBigLabel}>{streak === 1 ? 'day in a row' : 'days in a row'}</Text>
+
+        <View style={styles.calCard}>
+          <View style={styles.calHead}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Previous month" style={styles.calArrow} onPress={() => move(-1)}>
+              <Text style={styles.calArrowText}>‹</Text>
+            </Pressable>
+            <Text style={styles.calMonth}>{MONTHS[view.m]} {view.y}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Next month"
+              disabled={atNow}
+              style={[styles.calArrow, atNow && { opacity: 0.25 }]}
+              onPress={() => move(1)}
+            >
+              <Text style={styles.calArrowText}>›</Text>
+            </Pressable>
+          </View>
+          <View style={styles.calRow}>
+            {WEEKDAYS.map((w, i) => (
+              <Text key={i} style={styles.calWeekday}>{w}</Text>
+            ))}
+          </View>
+          {Array.from({ length: cells.length / 7 }, (_, r) => (
+            <View key={r} style={styles.calRow}>
+              {cells.slice(r * 7, r * 7 + 7).map((d, i) => {
+                const done = d !== null && have.has(key(d));
+                const isToday = d !== null && key(d) === today();
+                return (
+                  <View key={i} style={styles.calCell}>
+                    {d !== null && (
+                      <View
+                        accessibilityLabel={`${MONTHS[view.m]} ${d}${done ? ', practiced' : ''}`}
+                        style={[styles.calDay, done && styles.calDayDone, isToday && !done && styles.calDayToday]}
+                      >
+                        <Text style={[styles.calDayText, done && { color: TEXT, fontWeight: '800' }]}>{d}</Text>
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          ))}
+        </View>
+
+        <Text style={styles.calNote}>
+          {inMonth === 0
+            ? 'No sessions this month yet.'
+            : `${inMonth} ${inMonth === 1 ? 'day' : 'days'} practiced in ${MONTHS[view.m]}.`}
+        </Text>
+        <Text style={styles.calNote}>A red day means you finished at least one session. Miss a day and the streak starts over.</Text>
+      </View>
+    </ScrollView>
+  );
+}
+
+// Font samples for Brandon to choose from. Open the plain link with ?fonts=1 on the end.
+const FONT_SAMPLES: { tag: string; name: string; family: string; weight: '400' | '600' | '700'; size: number; spacing: number }[] = [
+  { tag: 'A', name: 'Current', family: 'System', weight: '700', size: 16, spacing: 0.5 },
+  { tag: 'B', name: 'Bebas Neue', family: 'Bebas Neue', weight: '400', size: 22, spacing: 1.5 },
+  { tag: 'C', name: 'Oswald', family: 'Oswald', weight: '600', size: 18, spacing: 1 },
+  { tag: 'D', name: 'Montserrat', family: 'Montserrat', weight: '700', size: 15, spacing: 1 },
+  { tag: 'E', name: 'Quicksand', family: 'Quicksand', weight: '700', size: 16, spacing: 1 },
+];
+const wantsFonts = () => Platform.OS === 'web' && typeof window !== 'undefined' && /[?&]fonts=1/.test(window.location.search);
+function FontSamples() {
+  useEffect(() => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Montserrat:wght@700;800&family=Oswald:wght@600;700&family=Quicksand:wght@700&display=swap';
+    document.head.appendChild(link);
+  }, []);
+  return (
+    <ScrollView contentContainerStyle={styles.session}>
+      <View style={styles.column}>
+        <Text style={styles.focusHead}>Font samples</Text>
+        <Text style={styles.focusSub}>Pick a letter: A, B, C, D or E.</Text>
+        {FONT_SAMPLES.map((f) => {
+          const font = f.family === 'System' ? {} : { fontFamily: f.family };
+          const label = [styles.stepLabel, font, { fontSize: f.size, fontWeight: f.weight, letterSpacing: f.spacing }];
+          return (
+            <View key={f.tag} style={styles.sampleBlock}>
+              <Text style={styles.sampleName}>{f.tag} · {f.name}</Text>
+              <View style={styles.sampleRow}>
+                <View style={[styles.sampleCircle, { backgroundColor: '#4DA3FF' }]}>
+                  <Text style={label}>BREATHE IN</Text>
+                  <Text style={[styles.count, font]}>4</Text>
+                </View>
+                <View style={[styles.sampleCircle, { backgroundColor: '#4DA3FF' }]}>
+                  <Text style={label}>BREATHE OUT</Text>
+                  <Text style={[styles.count, font]}>6</Text>
+                </View>
+              </View>
+              <View style={styles.sampleRow}>
+                <Text style={label}>READY</Text>
+                <Text style={label}>HOLD</Text>
+                <View style={styles.sampleBtn}>
+                  <Text style={[styles.buttonText, font, { fontWeight: f.weight, letterSpacing: f.spacing }]}>START</Text>
+                </View>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+    </ScrollView>
+  );
+}
+
 export default function App() {
-  const [screen, setScreen] = useState<'home' | 'custom' | 'session' | 'focus'>('home');
+  const [screen, setScreen] = useState<'home' | 'custom' | 'session' | 'focus' | 'calendar'>('home');
+  const [days, setDays] = useState<string[]>([]);
   const [exercise, setExercise] = useState<Exercise | null>(null);
   const [counts, setCounts] = useState<Counts>(DEFAULT_COUNTS);
   const [streak, setStreak] = useState(0);
   const member = useHostMember();
   useEffect(() => {
     loadStreak().then((s) => setStreak(liveCount(s)));
+    loadDays().then(setDays);
     AsyncStorage.getItem(COUNTS_KEY)
       .then((raw) => raw && setCounts({ ...DEFAULT_COUNTS, ...JSON.parse(raw) }))
       .catch(() => {});
@@ -1278,6 +1496,7 @@ export default function App() {
   const applyCloud = async (state: CloudState | null) => {
     if (!state) return;
     if (state.days) {
+      setDays(await addDays(state.days));
       const count = streakFromDays(state.days);
       const local = liveCount(await loadStreak());
       if (count > local && state.days.length) {
@@ -1301,13 +1520,21 @@ export default function App() {
 
   const onComplete = (exerciseId: string, seconds: number, clientId: string = newId()) => {
     recordSession().then((s) => setStreak((n) => Math.max(n, s.count)));
+    addDays([today()]).then(setDays);
     saveToAccount({ client_id: clientId, exercise: exerciseId, seconds, score: null, local_day: today() });
   };
   const onGrade = (clientId: string, seconds: number, score: number) =>
     saveToAccount({ client_id: clientId, exercise: 'focusreps', seconds, score, local_day: today() });
   const fromCustom = exercise?.id === 'custom';
   // Choosing screens are white; the breathing and focus screens stay dark and calm.
-  const light = screen === 'home' || screen === 'custom';
+  const light = screen === 'home' || screen === 'custom' || screen === 'calendar';
+  if (wantsFonts()) {
+    return (
+      <View style={[styles.app, { backgroundColor: BG }]}>
+        <FontSamples />
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.app, { backgroundColor: light ? PAGE : BG }]}>
@@ -1321,8 +1548,10 @@ export default function App() {
           }}
           onCustom={() => setScreen('custom')}
           onFocus={() => setScreen('focus')}
+          onStreak={() => setScreen('calendar')}
         />
       )}
+      {screen === 'calendar' && <StreakCalendar days={days} streak={streak} onBack={() => setScreen('home')} />}
       {screen === 'custom' && (
         <CustomSetup
           counts={counts}
@@ -1386,6 +1615,36 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   streakText: { color: TEXT, fontSize: 14, fontWeight: '600' },
+  streakGo: { color: TEXT, fontSize: 20, fontWeight: '300', opacity: 0.7, marginLeft: 2, marginTop: -2 },
+
+  calBack: { backgroundColor: '#EEF1F6' },
+  calBig: { color: INK, fontSize: 64, fontWeight: '800', marginTop: 20, fontVariant: ['tabular-nums'] },
+  calBigLabel: { color: INK_MUTED, fontSize: 15, fontWeight: '600', marginTop: -4 },
+  calCard: {
+    width: '100%',
+    backgroundColor: '#F4F6FA',
+    borderRadius: 20,
+    padding: 14,
+    marginTop: 22,
+  },
+  calHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  calArrow: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  calArrowText: { color: INK, fontSize: 28, lineHeight: 30 },
+  calMonth: { color: INK, fontSize: 17, fontWeight: '800' },
+  calRow: { flexDirection: 'row' },
+  calWeekday: { flex: 1, textAlign: 'center', color: INK_MUTED, fontSize: 12, fontWeight: '700', paddingVertical: 6 },
+  calCell: { flex: 1, alignItems: 'center', paddingVertical: 3 },
+  calDay: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  calDayDone: { backgroundColor: '#E5484D' },
+  calDayToday: { borderWidth: 2, borderColor: INK },
+  calDayText: { color: INK, fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  calNote: { color: INK_MUTED, fontSize: 13, lineHeight: 19, marginTop: 14, textAlign: 'center' },
+
+  sampleBlock: { width: '100%', alignItems: 'center', marginTop: 28, paddingTop: 20, borderTopWidth: 1, borderTopColor: '#22305A' },
+  sampleName: { color: MUTED, fontSize: 14, fontWeight: '700' },
+  sampleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 18, marginTop: 14 },
+  sampleCircle: { width: 152, height: 152, borderRadius: 76, alignItems: 'center', justifyContent: 'center' },
+  sampleBtn: { backgroundColor: '#4DA3FF', borderRadius: 999, paddingVertical: 12, paddingHorizontal: 28 },
 
   question: {
     color: INK,
@@ -1523,7 +1782,7 @@ const styles = StyleSheet.create({
   },
   circle: { position: 'absolute', width: 224, height: 224, borderRadius: 112, opacity: 0.92 },
   center: { alignItems: 'center', maxWidth: 190 },
-  stepLabel: { color: TEXT, fontSize: 20, fontWeight: '700', letterSpacing: 0.5 },
+  stepLabel: { color: TEXT, fontSize: 16, fontWeight: '700', letterSpacing: 0.5, textAlign: 'center' },
   count: { color: TEXT, fontSize: 40, fontWeight: '800', marginTop: 2 },
   doneSub: { color: TEXT, fontSize: 15, marginTop: 4, opacity: 0.9 },
   doneStreak: { color: TEXT, fontSize: 13, fontWeight: '700', marginTop: 6, textAlign: 'center' },
