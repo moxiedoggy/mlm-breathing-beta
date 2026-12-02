@@ -94,6 +94,26 @@ const stayAwake = (on: boolean) => {
 
 // Voice. Every line Brandon recorded lives in one audio file, and one player plays one
 // line at a time, so two voices can never overlap. A tap is what lets a phone play it.
+// Runs when the page goes out of sight: the phone locks, or the athlete switches apps or tabs.
+// Phones freeze the page then, so anything that must stop has to be stopped right here.
+function useOnHidden(run: () => void) {
+  const latest = useRef(run);
+  latest.current = run;
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const onChange = () => {
+      if (document.visibilityState === 'hidden') latest.current();
+    };
+    const onLeave = () => latest.current();
+    document.addEventListener('visibilitychange', onChange);
+    window.addEventListener('pagehide', onLeave);
+    return () => {
+      document.removeEventListener('visibilitychange', onChange);
+      window.removeEventListener('pagehide', onLeave);
+    };
+  }, []);
+}
+
 function useVoice() {
   const player = useRef<AudioPlayer | null>(null);
   const watch = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
@@ -147,6 +167,9 @@ function useVoice() {
     clearInterval(watch.current);
     player.current?.pause();
   };
+  // All the lines sit in one audio file. If the page freezes mid-line, nothing would stop
+  // the audio and it would run on into the next lines, so stop it before the freeze.
+  useOnHidden(hush);
   return { say, hush };
 }
 
@@ -746,9 +769,15 @@ function Session({
   useEffect(() => {
     if (status === 'done') {
       rest(1); // full-size circle so the finish text fits inside it
+      // Keep the screen awake until his closing line has finished, so the phone cannot lock
+      // in the middle of it.
+      const run = runId.current;
+      const closeLen = voiceOn && SPRITE[closeKey] ? SPRITE[closeKey][1] : 0;
       say(closeKey);
       stopMusic(6000); // let the music carry through the closing line
-      stayAwake(false);
+      setTimeout(() => {
+        if (run === runId.current) stayAwake(false);
+      }, (closeLen + 1.5) * 1000);
       onComplete(exercise.id, duration);
     }
   }, [status]);
@@ -810,6 +839,17 @@ function Session({
     stayAwake(false);
     rest();
   };
+
+  // Screen locked or app switched: stop everything. A session never carries on, and no
+  // sound keeps playing, while the athlete is not looking at it.
+  useOnHidden(() => {
+    if (active) stop();
+    else {
+      hush();
+      stopMusic();
+      stayAwake(false);
+    }
+  });
 
   const progress = status === 'ready' ? 0 : Math.max(0, Math.min(1, elapsed / duration));
   const angle = progress * 2 * Math.PI - Math.PI / 2;
@@ -1146,6 +1186,11 @@ function FocusReps({
     setScore(value);
     setStatus('done');
   };
+
+  // Leaving during his intro stops it. The silent timer itself is left alone.
+  useOnHidden(() => {
+    if (status === 'intro') stop();
+  });
 
   const totalMinutes = log.reduce((sum, e) => sum + e.minutes, 0);
   const lastScore = [...log].reverse().find((e) => e.score !== null)?.score ?? null;
