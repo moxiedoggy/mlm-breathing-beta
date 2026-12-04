@@ -657,23 +657,49 @@ function Session({
       .catch(() => {});
     return () => {
       clearTimeout(musicStop.current);
+      clearInterval(musicWatch.current);
       music.current?.remove();
       music.current = null;
     };
   }, []);
+  // The music file is 6 minutes long and sessions can run longer. Phones do not always
+  // repeat it on their own, so this checks once a second and starts it again when it has
+  // reached the end or gone quiet. The file fades out and in, so the restart is gentle.
+  const musicWatch = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const endMusic = () => {
+    clearInterval(musicWatch.current);
+    music.current?.pause();
+  };
   const playMusic = () => {
     clearTimeout(musicStop.current);
+    clearInterval(musicWatch.current);
     if (!music.current) {
       music.current = createAudioPlayer(MUSIC_SRC);
       music.current.loop = true;
     }
     music.current.seekTo(0);
     music.current.play();
+    let lastAt = -1;
+    let stuck = 0;
+    musicWatch.current = setInterval(() => {
+      const p = music.current;
+      if (!p) return;
+      const at = p.currentTime;
+      const len = p.duration;
+      stuck = at === lastAt ? stuck + 1 : 0;
+      lastAt = at;
+      if ((len > 1 && at >= len - 0.3) || stuck >= 3) {
+        stuck = 0;
+        lastAt = -1;
+        p.seekTo(0);
+        p.play();
+      }
+    }, 1000);
   };
   const stopMusic = (afterMs = 0) => {
     clearTimeout(musicStop.current);
-    if (afterMs > 0) musicStop.current = setTimeout(() => music.current?.pause(), afterMs);
-    else music.current?.pause();
+    if (afterMs > 0) musicStop.current = setTimeout(endMusic, afterMs);
+    else endMusic();
   };
   const toggleMusic = () => {
     const next = !musicOn;
