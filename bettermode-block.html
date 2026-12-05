@@ -10,20 +10,69 @@
   var TOOL = 'https://moxiedoggy.github.io';
   var CHECK = 'https://xycxtnvggcckvmdxzlae.supabase.co/functions/v1/breathwork';
   var frame = document.getElementById('mlm-breathwork');
-  function hello() {
+  var live = true, busy = false, latest = null;
+
+  // MLM+ runs this script again on every visit to the page. Retire the copy from the
+  // last visit so only one answers.
+  try { if (window.__mlmBreathworkOff) window.__mlmBreathworkOff(); } catch (e) {}
+
+  // A login is good for only five minutes, and the page keeps the one it loaded with.
+  // So a page that has been open a while holds a login that has run out.
+  function stillGood(token) {
     try {
-      var a = window.__BM_DATA__.authToken, m = a.member;
-      fetch(CHECK, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'ticket', token: a.accessToken }) })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (j) {
-          if (j && j.ticket) frame.contentWindow.postMessage(
-            { type: 'mlm-member', id: m.id, name: (m.name || '').split(' ')[0], ticket: j.ticket }, TOOL);
-        });
-    } catch (e) {}
+      var p = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+      return p.exp * 1000 - Date.now() > 30000;
+    } catch (e) { return false; }
   }
-  window.addEventListener('message', function (e) {
+  function pageLogin() {
+    try { return window.__BM_DATA__.authToken.accessToken; } catch (e) { return null; }
+  }
+  // Quietly ask MLM+ for this page again and read the current login out of it.
+  // Same as the member refreshing the page, without anything on screen changing.
+  function currentLogin() {
+    return fetch(location.pathname, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'text/html' } })
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (html) {
+        var m = html.match(/\\?"accessToken\\?"\s*:\s*\\?"(eyJ[\w-]+\.[\w-]+\.[\w-]+)/);
+        return m ? m[1] : null;
+      })
+      .catch(function () { return null; });
+  }
+  function pass(token) {
+    return fetch(CHECK, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'ticket', token: token }) })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { return j && j.ticket ? j.ticket : null; })
+      .catch(function () { return null; });
+  }
+  function later(ms) { return new Promise(function (done) { setTimeout(done, ms); }); }
+  // Up to three tries: a login already in hand if it is still good, otherwise a current one.
+  function getPass(n) {
+    var have = [latest, pageLogin()].filter(function (t) { return t && stillGood(t); })[0];
+    var login = n === 0 && have ? Promise.resolve(have) : currentLogin();
+    return login.then(function (token) {
+      if (token) latest = token;
+      return token ? pass(token) : null;
+    }).then(function (ticket) {
+      if (ticket || n >= 2 || !live) return ticket;
+      return later(1500 * (n + 1)).then(function () { return getPass(n + 1); });
+    });
+  }
+  function hello() {
+    if (busy || !live) return;
+    busy = true;
+    getPass(0).then(function (ticket) {
+      busy = false;
+      if (!ticket || !live || !frame.contentWindow) return;
+      var m = window.__BM_DATA__.authToken.member;
+      frame.contentWindow.postMessage(
+        { type: 'mlm-member', id: m.id, name: (m.name || '').split(' ')[0], ticket: ticket }, TOOL);
+    }, function () { busy = false; });
+  }
+  function onMessage(e) {
     if (e.origin === TOOL && e.data && e.data.type === 'mlm-breathwork-ready') hello();
-  });
+  }
+  window.addEventListener('message', onMessage);
+  window.__mlmBreathworkOff = function () { live = false; window.removeEventListener('message', onMessage); };
 })();
 </script>

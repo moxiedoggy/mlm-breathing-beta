@@ -23,23 +23,52 @@ const INTRO_KEY = 'breathgym.intro';
 const HOST_ORIGINS = ['https://app.brandonguyer.com'];
 const CLOUD_URL = 'https://xycxtnvggcckvmdxzlae.supabase.co/functions/v1/breathwork';
 type Member = { id: string; name: string; ticket: string };
+const PASS_RENEW_MS = 6 * 60 * 60 * 1000; // renew the 12-hour pass well before it runs out
+const embedded = () => Platform.OS === 'web' && typeof window !== 'undefined' && window.parent !== window;
+// "I'm loaded, who is this?" Asked again whenever the pass is missing, old or refused,
+// but never more than once every few seconds.
+let lastAsk = 0;
+const askHost = () => {
+  if (!embedded() || Date.now() - lastAsk < 4000) return;
+  lastAsk = Date.now();
+  window.parent.postMessage({ type: 'mlm-breathwork-ready' }, '*');
+};
 function useHostMember() {
   const [member, setMember] = useState<Member | null>(null);
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof window === 'undefined' || window.parent === window) return;
+    if (!embedded()) return;
+    let gotAt = 0;
     const onMessage = (e: MessageEvent) => {
       const d = e.data as { type?: string; id?: unknown; name?: unknown; ticket?: unknown } | null;
       if (!HOST_ORIGINS.includes(e.origin) || !d || d.type !== 'mlm-member') return;
       if (typeof d.id !== 'string' || typeof d.ticket !== 'string') return;
+      gotAt = Date.now();
       setMember({ id: d.id, name: typeof d.name === 'string' ? d.name : '', ticket: d.ticket });
     };
     window.addEventListener('message', onMessage);
-    const ask = () => window.parent.postMessage({ type: 'mlm-breathwork-ready' }, '*'); // "I'm loaded, who is this?"
-    ask();
-    const again = setInterval(ask, 10 * 60 * 60 * 1000); // get a fresh pass before the 12-hour one runs out
+    askHost();
+    // One unanswered question used to mean nothing saved until the page was reloaded.
+    // Now it keeps asking: quickly at first, then every five minutes, and again when the
+    // athlete comes back to a page that has been open for hours.
+    const waits = [5, 15, 45];
+    let tries = 1;
+    let timer: ReturnType<typeof setTimeout>;
+    const needsPass = () => !gotAt || Date.now() - gotAt > PASS_RENEW_MS;
+    const check = () => {
+      if (needsPass() && document.visibilityState !== 'hidden') askHost();
+      const wait = needsPass() ? (waits[tries] ?? 300) : 300;
+      tries += 1;
+      timer = setTimeout(check, wait * 1000);
+    };
+    timer = setTimeout(check, waits[0] * 1000);
+    const onShow = () => {
+      if (document.visibilityState === 'visible' && needsPass()) askHost();
+    };
+    document.addEventListener('visibilitychange', onShow);
     return () => {
       window.removeEventListener('message', onMessage);
-      clearInterval(again);
+      document.removeEventListener('visibilitychange', onShow);
+      clearTimeout(timer);
     };
   }, []);
   return member;
@@ -72,6 +101,7 @@ async function cloudSync(ticket: string): Promise<CloudState | null> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(box.length ? { action: 'sync', ticket, sessions: box.slice(0, 25) } : { action: 'state', ticket }),
     });
+    if (res.status === 401) askHost(); // the pass ran out: get a new one, and the save runs again when it arrives
     if (!res.ok) return null;
     const sent = new Set(box.slice(0, 25).map((x) => x.client_id));
     const left = (await readOutbox()).filter((x) => !sent.has(x.client_id));
@@ -1535,6 +1565,7 @@ export default function App() {
   const saveToAccount = async (session: CloudSession) => {
     await addToOutbox(session);
     if (ticket) applyCloud(await cloudSync(ticket));
+    else askHost(); // no pass yet: ask again now, and the session is sent the moment one arrives
   };
 
   const onComplete = (exerciseId: string, seconds: number, clientId: string = newId()) => {
