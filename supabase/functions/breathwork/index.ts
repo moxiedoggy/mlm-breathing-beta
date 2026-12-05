@@ -74,8 +74,11 @@ async function memberFromBettermode(token: unknown): Promise<string | null> {
 
 const dayOk = (d: unknown) => {
   if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
-  const diff = Math.abs(new Date(d + 'T12:00:00Z').getTime() - Date.now());
-  return diff < 2 * 24 * 3600 * 1000; // only today, give or take a day for time zones
+  const ago = Date.now() - new Date(d + 'T12:00:00Z').getTime();
+  const DAY = 24 * 3600 * 1000;
+  // Up to 30 days back, so a session that was stuck on a device still counts when it
+  // finally arrives. Never more than a day or so ahead (time zones).
+  return ago < 30 * DAY && ago > -2 * DAY;
 };
 
 async function state(memberId: string) {
