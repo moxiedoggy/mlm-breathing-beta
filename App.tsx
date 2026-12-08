@@ -1136,10 +1136,12 @@ function FocusReps({
   onBack,
   onComplete,
   onGrade,
+  logVersion,
 }: {
   onBack: () => void;
   onComplete: (exercise: string, seconds: number, clientId: string) => void;
   onGrade: (clientId: string, seconds: number, score: number) => void;
+  logVersion: number; // goes up when the account sends a newer history
 }) {
   const sessionId = useRef('');
   const [minutes, setMinutes] = useState(3);
@@ -1159,8 +1161,13 @@ function FocusReps({
   const runId = useRef(0);
   const voice = useVoice();
 
+  // Pick up the history on the start screen only. A newer history from the account can
+  // arrive at any moment, including the second a session ends, and it must never
+  // interrupt a running session or the grade screen.
   useEffect(() => {
-    loadFocusLog().then(setLog);
+    if (status === 'ready') loadFocusLog().then(setLog);
+  }, [status, logVersion]);
+  useEffect(() => {
     AsyncStorage.getItem(FOCUS_INTRO_KEY)
       .then((v) => v === 'off' && setIntroOn(false))
       .catch(() => {});
@@ -1553,7 +1560,10 @@ export default function App() {
       }
       setStreak(Math.max(count, local));
     }
-    if (state.focus && state.focus.length) {
+    // Skip this while a Focus Reps session or grade is still waiting to be sent, so the
+    // account's older copy never wipes a grade that was just given.
+    const waiting = (await readOutbox()).some((x) => x.exercise === 'focusreps');
+    if (state.focus && state.focus.length && !waiting) {
       await saveFocusLog([...state.focus].reverse());
       setFocusVersion((v) => v + 1);
     }
@@ -1616,7 +1626,7 @@ export default function App() {
         />
       )}
       {screen === 'focus' && (
-        <FocusReps key={focusVersion} onBack={() => setScreen('home')} onComplete={onComplete} onGrade={onGrade} />
+        <FocusReps logVersion={focusVersion} onBack={() => setScreen('home')} onComplete={onComplete} onGrade={onGrade} />
       )}
       <StatusBar style={light ? 'dark' : 'light'} />
     </View>

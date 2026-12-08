@@ -87,6 +87,7 @@ async function state(memberId: string) {
     .select('exercise, seconds, score, local_day')
     .eq('member_id', memberId)
     .order('local_day', { ascending: false })
+    .order('created_at', { ascending: false }) // newest first within a day, so "last grade" is right
     .limit(2000);
   const rows = data ?? [];
   const focus = rows.filter((r) => r.exercise === 'focusreps');
