@@ -139,8 +139,19 @@ Deno.serve(async (req) => {
       if (score !== null && !(score >= 1 && score <= 10 && score !== 7)) continue;
       rows.push({ member_id: memberId, client_id: s.client_id, exercise: s.exercise, seconds, score, local_day: s.local_day });
     }
-    if (rows.length) {
-      const { error } = await db.from('breathwork_sessions').upsert(rows, { onConflict: 'member_id,client_id' });
+    // A Focus Reps session arrives twice: first without a grade, then with it. A copy
+    // without a grade only ever adds a new session; it can never replace one already
+    // saved. So a late or repeated ungraded copy cannot erase a grade.
+    const graded = rows.filter((r) => r.score !== null);
+    const ungraded = rows.filter((r) => r.score === null);
+    if (ungraded.length) {
+      const { error } = await db
+        .from('breathwork_sessions')
+        .upsert(ungraded, { onConflict: 'member_id,client_id', ignoreDuplicates: true });
+      if (error) return reply(500, { error: 'could not save' });
+    }
+    if (graded.length) {
+      const { error } = await db.from('breathwork_sessions').upsert(graded, { onConflict: 'member_id,client_id' });
       if (error) return reply(500, { error: 'could not save' });
     }
     return reply(200, { saved: rows.length, ...(await state(memberId)) });

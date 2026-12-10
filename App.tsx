@@ -79,6 +79,8 @@ function useHostMember() {
 type CloudSession = { client_id: string; exercise: string; seconds: number; score: number | null; local_day: string };
 type CloudState = { days?: string[]; focus?: { day: string; minutes: number; score: number | null }[] };
 const OUTBOX_KEY = 'breathgym.outbox';
+const SAVE_TIMEOUT_MS = 20000;
+const RETRY_EVERY_MS = 60000;
 const newId = () => Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
 async function readOutbox(): Promise<CloudSession[]> {
   try {
@@ -88,28 +90,53 @@ async function readOutbox(): Promise<CloudSession[]> {
     return [];
   }
 }
-async function addToOutbox(session: CloudSession) {
-  const box = (await readOutbox()).filter((x) => x.client_id !== session.client_id);
-  await AsyncStorage.setItem(OUTBOX_KEY, JSON.stringify([...box, session].slice(-100))).catch(() => {});
+// The waiting list is changed one step at a time, so two changes can never overwrite each other.
+let outboxTurn: Promise<unknown> = Promise.resolve();
+function withOutbox<T>(change: () => Promise<T>): Promise<T> {
+  const run = outboxTurn.then(change, change);
+  outboxTurn = run.catch(() => {});
+  return run;
 }
+const addToOutbox = (session: CloudSession) =>
+  withOutbox(async () => {
+    const box = (await readOutbox()).filter((x) => x.client_id !== session.client_id);
+    await AsyncStorage.setItem(OUTBOX_KEY, JSON.stringify([...box, session].slice(-100))).catch(() => {});
+  });
 // Sends anything waiting, and returns what the account has on record. Null means "try later".
-async function cloudSync(ticket: string): Promise<CloudState | null> {
+async function sendOutbox(ticket: string): Promise<CloudState | null> {
   try {
-    const box = await readOutbox();
+    const box = (await readOutbox()).slice(0, 25);
+    // Give up on a save that hangs (weak signal), so it can never hold up the ones behind
+    // it. Whatever was not confirmed stays on the waiting list and is sent again.
+    const giveUp = new AbortController();
+    const timer = setTimeout(() => giveUp.abort(), SAVE_TIMEOUT_MS);
     const res = await fetch(CLOUD_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(box.length ? { action: 'sync', ticket, sessions: box.slice(0, 25) } : { action: 'state', ticket }),
-    });
+      body: JSON.stringify(box.length ? { action: 'sync', ticket, sessions: box } : { action: 'state', ticket }),
+      signal: giveUp.signal,
+    }).finally(() => clearTimeout(timer));
     if (res.status === 401) askHost(); // the pass ran out: get a new one, and the save runs again when it arrives
     if (!res.ok) return null;
-    const sent = new Set(box.slice(0, 25).map((x) => x.client_id));
-    const left = (await readOutbox()).filter((x) => !sent.has(x.client_id));
-    await AsyncStorage.setItem(OUTBOX_KEY, JSON.stringify(left)).catch(() => {});
+    // Cross off only what was sent, exactly as it was sent. A grade added to the same
+    // session while this was on its way is different, so it stays and goes out next.
+    const sent = new Set(box.map((x) => JSON.stringify(x)));
+    await withOutbox(async () => {
+      const left = (await readOutbox()).filter((x) => !sent.has(JSON.stringify(x)));
+      await AsyncStorage.setItem(OUTBOX_KEY, JSON.stringify(left)).catch(() => {});
+    });
     return (await res.json()) as CloudState;
   } catch {
     return null;
   }
+}
+// One save at a time, in order. A Focus Reps session is saved first without a grade and
+// again with it; sent side by side, the ungraded copy could land last and erase the grade.
+let syncTurn: Promise<unknown> = Promise.resolve();
+function cloudSync(ticket: string): Promise<CloudState | null> {
+  const run = syncTurn.then(() => sendOutbox(ticket));
+  syncTurn = run;
+  return run;
 }
 
 // Keep the phone from locking mid-session (a locked phone stops the timer and the voice).
@@ -1221,6 +1248,7 @@ function FocusReps({
       } else if (status === 'intro') {
         setLeft(0); // the intro's own ending starts the session
       } else {
+        clearInterval(timer); // the session is recorded exactly once
         voice.say('chime-end');
         stayAwake(false);
         const next = [...log, { day: today(), minutes, score: null }];
@@ -1569,14 +1597,37 @@ export default function App() {
     }
   };
   const ticket = member?.ticket;
+  // Saves always use the newest pass, even when a session started before it arrived.
+  const ticketNow = useRef(ticket);
+  ticketNow.current = ticket;
   useEffect(() => {
     if (ticket) cloudSync(ticket).then(applyCloud);
   }, [ticket]);
   const saveToAccount = async (session: CloudSession) => {
     await addToOutbox(session);
-    if (ticket) applyCloud(await cloudSync(ticket));
+    const pass = ticketNow.current;
+    if (pass) applyCloud(await cloudSync(pass));
     else askHost(); // no pass yet: ask again now, and the session is sent the moment one arrives
   };
+  // A save that failed (no signal, a server hiccup) is tried again by itself: once a
+  // minute while the app is open, when the connection returns, and when the member comes
+  // back to the app. It only runs when something is actually waiting.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const retry = async () => {
+      const pass = ticketNow.current;
+      if (!pass || document.visibilityState === 'hidden') return;
+      if ((await readOutbox()).length) applyCloud(await cloudSync(pass));
+    };
+    const timer = setInterval(retry, RETRY_EVERY_MS);
+    window.addEventListener('online', retry);
+    document.addEventListener('visibilitychange', retry);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('online', retry);
+      document.removeEventListener('visibilitychange', retry);
+    };
+  }, []);
 
   const onComplete = (exerciseId: string, seconds: number, clientId: string = newId()) => {
     recordSession().then((s) => setStreak((n) => Math.max(n, s.count)));
